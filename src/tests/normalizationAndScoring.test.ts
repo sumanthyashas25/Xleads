@@ -13,7 +13,7 @@ import {
   determineQualificationStatus,
   recommendXmaxServices,
 } from '../utils/scoring';
-import {classifyInitialWebsiteFromOsm, normalizeWebsiteUrl} from '../utils/website';
+import {classifyInitialWebsiteFromSource, normalizeWebsiteUrl} from '../utils/website';
 
 describe('Indian Phone Normalization, Website Classification, Deduplication & Scoring', () => {
   it('normalizes Indian mobile, 080 landline, and toll-free numbers accurately', () => {
@@ -44,8 +44,8 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
     const phones = buildPhoneRecords({
       businessId: 'b1',
       rawFields: ['9845011223; +91 98450 11223 / 080-27825100'],
-      source: 'OpenStreetMap',
-      sourceUrl: 'https://www.openstreetmap.org/node/1',
+      source: 'Google Maps Places',
+      sourceUrl: 'https://maps.google.com/?cid=1',
       retrievedAt: '2026-01-01T00:00:00.000Z',
     });
     expect(phones).toHaveLength(2);
@@ -61,12 +61,12 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
     );
     expect(normalizeWebsiteUrl('javascript:alert(1)').valid).toBe(false);
 
-    const emptyOsm = classifyInitialWebsiteFromOsm({
+    const emptySource = classifyInitialWebsiteFromSource({
       rawWebsite: '',
       socialLinks: [],
       directoryLinks: [],
     });
-    expect(emptyOsm.status).toBe('Verification Pending');
+    expect(emptySource.status).toBe('Verification Pending');
   });
 
   it('merges duplicate entities while keeping distinct branches sharing a phone flagged separately', () => {
@@ -83,8 +83,7 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
       lng: 77.6431,
       coordinateVerified: true,
       distanceKm: 0.1,
-      osmEntityType: 'node',
-      osmEntityId: '101',
+      googlePlaceId: 'ChIJ_101',
       socialLinks: [],
       directoryLinks: [],
       websiteStatus: 'Verification Pending',
@@ -96,8 +95,8 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
       leadPriority: 'Low',
       scoreBreakdown: [],
       recommendedServices: [],
-      sourceSummary: 'OpenStreetMap',
-      primarySourceUrl: 'https://www.openstreetmap.org/node/101',
+      sourceSummary: 'Google Maps Places',
+      primarySourceUrl: 'https://maps.google.com/?cid=101',
       lastCheckedAt: '2026-01-01T00:00:00.000Z',
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -113,8 +112,8 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
       normalizedPhone: '+91 98450 11223',
       whatsappDigits: '919845011223',
       type: 'mobile',
-      source: 'OpenStreetMap',
-      sourceUrl: 'https://www.openstreetmap.org/node/101',
+      source: 'Google Maps Places',
+      sourceUrl: 'https://maps.google.com/?cid=101',
       retrievedAt: '2026-01-01T00:00:00.000Z',
       verificationStatus: 'Published',
     };
@@ -124,7 +123,7 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
       incoming: {
         ...existingBiz,
         id: 'b-dup',
-        osmEntityId: '999',
+        googlePlaceId: 'ChIJ_999',
         lat: 12.7827,
         lng: 77.6432,
       },
@@ -141,7 +140,7 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
         id: 'b-branch',
         name: 'Apex Diagnostics Pharmacy',
         normalizedName: normalizeBusinessName('Apex Diagnostics Pharmacy'),
-        osmEntityId: '888',
+        googlePlaceId: 'ChIJ_888',
         lat: 12.845,
         lng: 77.66,
       },
@@ -162,8 +161,8 @@ describe('Indian Phone Normalization, Website Classification, Deduplication & Sc
         normalizedPhone: '+91 98450 11223',
         whatsappDigits: '919845011223',
         type: 'mobile',
-        source: 'OpenStreetMap',
-        sourceUrl: 'https://www.openstreetmap.org/node/1',
+        source: 'Google Maps Places',
+        sourceUrl: 'https://maps.google.com/?cid=1',
         retrievedAt: nowIso,
         verificationStatus: 'Manually confirmed',
       },

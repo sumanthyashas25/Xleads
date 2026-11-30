@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'xdotmax@gmail.com' ||
+        request.auth.token.email == 'sumanthcharn@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidBusinessRecord(data, businessId) {
+      return data.keys().hasAll([
+          'id', 'name', 'normalizedName', 'websiteStatus',
+          'qualificationStatus', 'leadScore', 'leadPriority',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'normalizedName', 'categoryIds', 'categoryNames',
+          'primaryArea', 'searchLocationId', 'address', 'lat', 'lng',
+          'coordinateVerified', 'distanceKm', 'osmEntityType', 'osmEntityId',
+          'email', 'openingHours', 'rawWebsiteField', 'socialLinks',
+          'directoryLinks', 'websiteStatus', 'officialWebsiteUrl',
+          'websiteDomain', 'websiteVerifiedAt', 'qualificationStatus',
+          'leadScore', 'leadPriority', 'scoreBreakdown', 'recommendedServices',
+          'sourceSummary', 'primarySourceUrl', 'lastCheckedAt', 'createdAt',
+          'updatedAt', 'potentialDuplicateIds', 'duplicateReviewFlag',
+          'duplicateReason', 'doNotContact'
+        ])
+        && isValidId(data.id)
+        && data.id == businessId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.normalizedName is string && data.normalizedName.size() <= 240
+        && data.websiteStatus is string && data.websiteStatus.size() <= 64
+        && data.qualificationStatus is string && data.qualificationStatus.size() <= 64
+        && data.leadScore is number && data.leadScore >= 0 && data.leadScore <= 100
+        && data.leadPriority in ['High', 'Medium', 'Low']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('address' in data) || (data.address is string && data.address.size() <= 500))
+        && (!('primaryArea' in data) || (data.primaryArea is string && data.primaryArea.size() <= 160))
+        && (!('searchLocationId' in data) || (data.searchLocationId is string && data.searchLocationId.size() <= 128))
+        && (!('sourceSummary' in data) || (data.sourceSummary is string && data.sourceSummary.size() <= 240))
+        && (!('primarySourceUrl' in data) || (data.primarySourceUrl is string && data.primarySourceUrl.size() <= 1000))
+        && (!('officialWebsiteUrl' in data) || data.officialWebsiteUrl == null || (data.officialWebsiteUrl is string && data.officialWebsiteUrl.size() <= 500))
+        && (!('websiteDomain' in data) || data.websiteDomain == null || (data.websiteDomain is string && data.websiteDomain.size() <= 255))
+        && (!('websiteVerifiedAt' in data) || data.websiteVerifiedAt == null || (data.websiteVerifiedAt is string && data.websiteVerifiedAt.size() <= 64))
+        && (!('categoryIds' in data) || isStringList(data.categoryIds, 50))
+        && (!('categoryNames' in data) || isStringList(data.categoryNames, 50))
+        && (!('socialLinks' in data) || isStringList(data.socialLinks, 20))
+        && (!('directoryLinks' in data) || isStringList(data.directoryLinks, 20))
+        && (!('recommendedServices' in data) || isStringList(data.recommendedServices, 30))
+        && (!('potentialDuplicateIds' in data) || isStringList(data.potentialDuplicateIds, 50))
+        && (!('scoreBreakdown' in data) || (data.scoreBreakdown is list && data.scoreBreakdown.size() <= 20 && (data.scoreBreakdown.size() == 0 || data.scoreBreakdown[0] is map)));
+    }
+
+    function isValidCrmRecord(data, businessId) {
+      return data.keys().hasAll(['businessId', 'stage', 'notes', 'serviceRequirements', 'updatedAt'])
+        && data.keys().hasOnly([
+          'businessId', 'stage', 'notes', 'estimatedValueInr',
+          'serviceRequirements', 'nextFollowUpAt', 'lastContactedAt',
+          'googleFormId', 'updatedAt'
+        ])
+        && isValidId(data.businessId)
+        && data.businessId == businessId
+        && data.stage is string && data.stage.size() >= 1 && data.stage.size() <= 64
+        && data.notes is string && data.notes.size() <= 4000
+        && isStringList(data.serviceRequirements, 30)
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('estimatedValueInr' in data) || data.estimatedValueInr == null || data.estimatedValueInr is number)
+        && (!('nextFollowUpAt' in data) || data.nextFollowUpAt == null || (data.nextFollowUpAt is string && data.nextFollowUpAt.size() <= 64))
+        && (!('lastContactedAt' in data) || data.lastContactedAt == null || (data.lastContactedAt is string && data.lastContactedAt.size() <= 64))
+        && (!('googleFormId' in data) || data.googleFormId == null || (data.googleFormId is string && data.googleFormId.size() <= 128));
+    }
+
+    match /users/{userId}/businesses/{businessId} {
+      allow get: if isValidId(userId) && isValidId(businessId) && (isOwner(userId) || isAdmin());
+      allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId) && isValidId(businessId)
+        && (isOwner(userId) || isAdmin())
+        && isValidBusinessRecord(incoming(), businessId);
+      allow update: if isValidId(userId) && isValidId(businessId)
+        && isValidBusinessRecord(incoming(), businessId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'normalizedName', 'categoryIds', 'categoryNames',
+            'primaryArea', 'searchLocationId', 'address', 'lat', 'lng',
+            'coordinateVerified', 'distanceKm', 'email', 'openingHours',
+            'rawWebsiteField', 'socialLinks', 'directoryLinks',
+            'websiteStatus', 'officialWebsiteUrl', 'websiteDomain',
+            'websiteVerifiedAt', 'qualificationStatus', 'leadScore',
+            'leadPriority', 'scoreBreakdown', 'recommendedServices',
+            'sourceSummary', 'primarySourceUrl', 'lastCheckedAt',
+            'updatedAt', 'potentialDuplicateIds', 'duplicateReviewFlag',
+            'duplicateReason', 'doNotContact'
+          ]))
+        );
+      allow delete: if isValidId(userId) && isValidId(businessId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/crm/{businessId} {
+      allow get: if isValidId(userId) && isValidId(businessId) && (isOwner(userId) || isAdmin());
+      allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId) && isValidId(businessId)
+        && (isOwner(userId) || isAdmin())
+        && isValidCrmRecord(incoming(), businessId);
+      allow update: if isValidId(userId) && isValidId(businessId)
+        && isValidCrmRecord(incoming(), businessId)
+        && incoming().businessId == existing().businessId
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'stage', 'notes', 'estimatedValueInr', 'serviceRequirements',
+            'nextFollowUpAt', 'lastContactedAt', 'googleFormId', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(userId) && isValidId(businessId) && (isOwner(userId) || isAdmin());
+    }
+  }
+}

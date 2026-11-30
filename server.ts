@@ -17,7 +17,13 @@ const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 
-const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
+function getGoogleMapsKey(): string {
+  return (
+    process.env.GOOGLE_MAPS_API_KEY?.trim() ||
+    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
+    ''
+  );
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -101,6 +107,10 @@ function validatePublicHttpUrl(rawUrl: string): URL | null {
 }
 
 async function startServer() {
+  if (!process.env.VITE_GOOGLE_MAPS_API_KEY && process.env.GOOGLE_MAPS_API_KEY) {
+    process.env.VITE_GOOGLE_MAPS_API_KEY = process.env.GOOGLE_MAPS_API_KEY;
+  }
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({limit: '1mb'}));
@@ -116,17 +126,28 @@ async function startServer() {
   // Health & provider configuration status
   app.get('/api/health', (_req, res) => {
     const hasGemini = Boolean(getGeminiClient());
+    const hasGoogleMaps = Boolean(getGoogleMapsKey());
     res.json({
       status: 'ok',
       providers: {
-        nominatim: {available: true, cost: '₹0'},
+        googleMaps: {available: hasGoogleMaps},
+        googleSearch: {available: hasGemini},
         gemini: {available: hasGemini, models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']},
       },
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Geocode Indian locations via OpenStreetMap Nominatim
+  // Public browser Maps JS API key resolver (used if not inlined at Vite build time)
+  app.get('/api/config/maps', (_req, res) => {
+    const apiKey = getGoogleMapsKey();
+    res.json({
+      configured: Boolean(apiKey),
+      apiKey,
+    });
+  });
+
+  // Geocode Indian locations via Google Maps Geocoding REST API (server-side proxy avoids CORS)
   app.post('/api/discovery/geocode', rateLimit(20, 60_000), async (req, res) => {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     if (!query || query.length < 2 || query.length > 160) {
@@ -134,56 +155,107 @@ async function startServer() {
       return;
     }
 
+    const mapsKey = getGoogleMapsKey();
+    if (!mapsKey) {
+      res.status(503).json({
+        error: 'Google Maps API key is not configured on the server.',
+        fallbackAvailable: true,
+      });
+      return;
+    }
+
     const searchParams = new URLSearchParams({
-      q: `${query}, India`,
-      format: 'jsonv2',
-      addressdetails: '1',
-      limit: '5',
-      countrycodes: 'in',
+      address: `${query}, India`,
+      components: 'country:IN',
+      region: 'in',
+      language: 'en',
+      key: mapsKey,
     });
 
     try {
-      const response = await fetch(`${NOMINATIM_ENDPOINT}?${searchParams.toString()}`, {
-        headers: {
-          'User-Agent': 'XMAX-LEADS-App/1.0 (local-business-discovery)',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
+      const response = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?${searchParams.toString()}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+          },
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
 
       if (response.status === 429) {
-        const retryAfter = response.headers.get('Retry-After') || '30';
-        res.setHeader('Retry-After', retryAfter);
-        res.status(429).json({error: 'Nominatim rate limit reached. Please retry shortly.', retryAfter});
+        res.status(429).json({
+          error: 'Google Maps Geocoding quota reached. Please try again later.',
+          quotaExceeded: true,
+        });
         return;
       }
 
-      if (!response.ok) {
-        res.status(response.status).json({error: `Geocoding provider returned HTTP ${response.status}`});
+      const payload = (await response.json()) as {
+        status?: string;
+        error_message?: string;
+        error?: {status?: string; message?: string};
+        results?: Array<{
+          place_id?: string;
+          formatted_address?: string;
+          geometry?: {location?: {lat?: number; lng?: number}};
+          address_components?: Array<{long_name?: string; types?: string[]}>;
+        }>;
+      };
+
+      if (
+        payload.status === 'OVER_QUERY_LIMIT' ||
+        payload.status === 'OVER_DAILY_LIMIT' ||
+        payload.error?.status === 'RESOURCE_EXHAUSTED'
+      ) {
+        res.status(429).json({
+          error: payload.error_message || payload.error?.message || 'Google Maps Geocoding quota reached.',
+          quotaExceeded: true,
+        });
         return;
       }
 
-      const data = (await response.json()) as Array<{
-        place_id: number;
-        display_name: string;
-        lat: string;
-        lon: string;
-        address?: Record<string, string>;
-      }>;
+      if (payload.status === 'ZERO_RESULTS') {
+        res.json({results: []});
+        return;
+      }
 
-      const results = data.map((item) => ({
-        placeId: String(item.place_id),
-        displayName: item.display_name,
-        lat: Number(item.lat),
-        lng: Number(item.lon),
-        city: item.address?.city || item.address?.town || item.address?.village || item.address?.county || '',
-        state: item.address?.state || '',
-      }));
+      if (!response.ok || (payload.status && payload.status !== 'OK')) {
+        res.status(502).json({
+          error: payload.error_message || `Google Maps Geocoding returned ${payload.status || response.status}`,
+          fallbackAvailable: true,
+        });
+        return;
+      }
+
+      const results = (payload.results ?? [])
+        .map((item) => {
+          const components = item.address_components ?? [];
+          const findComp = (type: string) =>
+            components.find((c) => c.types?.includes(type))?.long_name || '';
+          const city =
+            findComp('locality') ||
+            findComp('sublocality_level_1') ||
+            findComp('administrative_area_level_2') ||
+            '';
+          const state = findComp('administrative_area_level_1') || '';
+          return {
+            placeId: String(item.place_id || `${Date.now()}`),
+            displayName: item.formatted_address || query,
+            lat: Number(item.geometry?.location?.lat),
+            lng: Number(item.geometry?.location?.lng),
+            city,
+            state,
+          };
+        })
+        .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng))
+        .slice(0, 5);
 
       res.json({results});
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Geocoding lookup failed';
-      res.status(502).json({error: `Unable to reach OpenStreetMap Nominatim: ${message}`});
+      res.status(502).json({error: `Unable to reach Google Maps Geocoding API: ${message}`});
     }
   });
 

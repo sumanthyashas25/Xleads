@@ -56,6 +56,9 @@ export class XmaxLeadsDatabase extends Dexie {
       activity_logs: 'id, timestamp, type',
       do_not_contact: 'id, businessId, normalizedPhone, addedAt',
     });
+    this.version(2).stores({
+      businesses: 'id, normalizedName, searchLocationId, websiteStatus, qualificationStatus, leadScore, leadPriority, googlePlaceId, websiteDomain, doNotContact, lastCheckedAt, *categoryIds',
+    });
   }
 }
 
@@ -66,13 +69,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'dark',
   scoringWeights: DEFAULT_SCORING_WEIGHTS,
   defaultRadiusKm: 5,
-  overpassRequestDelayMs: 1200,
   batchCategoryLimit: 6,
   savedFilters: [],
-  recordedOverpassRequests: 0,
-  failedOverpassRequests: 0,
-  recordedNominatimRequests: 0,
-  failedNominatimRequests: 0,
+  recordedGoogleMapsRequests: 0,
+  failedGoogleMapsRequests: 0,
+  recordedGeocodingRequests: 0,
+  failedGeocodingRequests: 0,
   recordedGeminiRequests: 0,
   failedGeminiRequests: 0,
 };

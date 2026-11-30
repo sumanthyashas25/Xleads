@@ -110,7 +110,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
   const [phoneFilter, setPhoneFilter] = useState<
     'Indian Mobile Number Only' | 'Public Business Phone Available' | 'All'
   >('Indian Mobile Number Only');
-  const [sourceMode, setSourceMode] = useState<'all' | 'google' | 'osm'>('all');
+  const [sourceMode, setSourceMode] = useState<'all' | 'places' | 'search'>('all');
 
   // Active search job & errors
   const [activeJob, setActiveJob] = useState<SearchJob | null>(null);
@@ -304,6 +304,27 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
       },
       {timeout: 10000, enableHighAccuracy: true}
     );
+  };
+
+  const handleMapCenterChange = async (lat: number, lng: number) => {
+    const now = new Date().toISOString();
+    const customLoc: LocationRecord = {
+      id: `loc-pin-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+      name: `Pinned (${lat.toFixed(3)}, ${lng.toFixed(3)})`,
+      areaGroup: 'Custom Google Map Pin',
+      city: activeLocation.city || 'Bengaluru',
+      state: activeLocation.state || 'Karnataka',
+      country: 'India',
+      lat,
+      lng,
+      coordinateVerified: true,
+      source: 'manual_pin',
+      cachedAt: now,
+    };
+    await db.locations.put(customLoc);
+    await onDataChanged();
+    setSelectedLocationId(customLoc.id);
+    await logActivity('search', `Pinned search center on Google Maps: ${lat.toFixed(4)}, ${lng.toFixed(4)}.`);
   };
 
   const handleStartSearch = async () => {
@@ -773,12 +794,12 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
                     </label>
                     <select
                       value={sourceMode}
-                      onChange={(e) => setSourceMode(e.target.value as 'all' | 'google' | 'osm')}
+                      onChange={(e) => setSourceMode(e.target.value as 'all' | 'places' | 'search')}
                       className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#121212] px-2.5 py-1.5 text-xs text-[#0A0A0A] dark:text-white"
                     >
-                      <option value="all">Google Maps + Google Search + OSM</option>
-                      <option value="google">Google Maps + Search Only</option>
-                      <option value="osm">OpenStreetMap Only</option>
+                      <option value="all">Google Maps Places + Google Search Grounding</option>
+                      <option value="places">Google Maps Places Only</option>
+                      <option value="search">Google Search Grounding Only</option>
                     </select>
                   </div>
                   <div>
@@ -831,7 +852,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
                         displayJob.status === 'completed'
                           ? 'Search finished'
                           : displayJob.status === 'running'
-                          ? 'Searching Google Maps, Google Search & OSM...'
+                          ? 'Searching Google Maps & Google Search...'
                           : displayJob.status === 'failed'
                           ? 'Connection notice'
                           : `Status: ${displayJob.status}`
@@ -963,9 +984,32 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
               locationName={activeLocation.name}
               radiusKm={radiusKm}
               businesses={mapBusinesses}
+              onCenterChange={handleMapCenterChange}
               onSelectBusiness={onSelectBusiness}
               heightClass="h-[300px] sm:h-[360px]"
             />
+
+            {displayJob?.groundingUrls && displayJob.groundingUrls.length > 0 && (
+              <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5">
+                <p className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                  Google Maps &amp; Search Grounding Sources ({displayJob.groundingUrls.length})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {displayJob.groundingUrls.slice(0, 8).map((g, idx) => (
+                    <a
+                      key={`${g.uri}-${idx}`}
+                      href={g.uri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#1A1A1A] px-2 py-1 text-[11px] text-neutral-700 dark:text-neutral-300 hover:border-[#E50914] hover:text-[#E50914] max-w-[220px] truncate"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{g.title || 'Google Source'}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

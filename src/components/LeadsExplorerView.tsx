@@ -668,7 +668,7 @@ export const LeadsExplorerView: React.FC<LeadsExplorerViewProps> = ({
                           ? 'Google Maps Page'
                           : biz.sourceSummary.includes('Google Search')
                           ? 'Google Search'
-                          : 'OSM'}
+                          : biz.sourceSummary || 'Source'}
                         <ExternalLink className="h-2.5 w-2.5 opacity-60" />
                       </a>
                     )}
@@ -828,7 +828,7 @@ export const LeadsExplorerView: React.FC<LeadsExplorerViewProps> = ({
                               ? 'Google Maps'
                               : biz.sourceSummary.includes('Google Search')
                               ? 'Google Search'
-                              : 'OSM'}
+                              : biz.sourceSummary || 'Source'}
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         ) : (

@@ -194,7 +194,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Ready to discover genuine businesses in South Bengaluru
             </h2>
             <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Your local database starts cleanly at zero — no fabricated statistics or sample leads are preloaded. Run your first OpenStreetMap Overpass search in Jigani (2 km radius) or import an existing CSV/XLSX list.
+              Your local database starts cleanly at zero — no fabricated statistics or sample leads are preloaded. Run your first Google Maps &amp; Google Search discovery in Jigani or import an existing CSV/XLSX list.
             </p>
           </div>
           <button

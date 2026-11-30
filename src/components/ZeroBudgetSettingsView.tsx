@@ -31,24 +31,22 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
   onDataChanged,
 }) => {
   const [weights, setWeights] = useState<ScoringWeights>(settings.scoringWeights);
-  const [delayMs, setDelayMs] = useState(settings.overpassRequestDelayMs);
   const [batchLimit, setBatchLimit] = useState(settings.batchCategoryLimit);
   const [storageInfo, setStorageInfo] = useState<{usageMb: string; quotaMb: string} | null>(null);
   const [cacheCount, setCacheCount] = useState(0);
   const [healthStatus, setHealthStatus] = useState<{
-    overpass: string;
-    nominatim: string;
+    googleMaps: string;
+    googleSearch: string;
     gemini: string;
   }>({
-    overpass: 'Checking...',
-    nominatim: 'Checking...',
+    googleMaps: 'Checking...',
+    googleSearch: 'Checking...',
     gemini: 'Checking...',
   });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setWeights(settings.scoringWeights);
-    setDelayMs(settings.overpassRequestDelayMs);
     setBatchLimit(settings.batchCategoryLimit);
   }, [settings]);
 
@@ -66,23 +64,23 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
         if (res.ok) {
           const data = (await res.json()) as any;
           setHealthStatus({
-            overpass: data.providers?.overpass?.available ? 'Active (₹0)' : 'Unavailable',
-            nominatim: data.providers?.nominatim?.available ? 'Active (₹0)' : 'Unavailable',
+            googleMaps: data.providers?.googleMaps?.available ? 'Active' : 'API Key Needed',
+            googleSearch: data.providers?.googleSearch?.available ? 'Active (Grounded)' : 'Unavailable',
             gemini: data.providers?.gemini?.available
-              ? 'Configured (Optional)'
+              ? 'Configured'
               : 'Disabled / Key Not Configured (Non-AI Templates Active)',
           });
         } else {
           setHealthStatus({
-            overpass: 'Backend unreachable',
-            nominatim: 'Backend unreachable',
+            googleMaps: 'Backend unreachable',
+            googleSearch: 'Backend unreachable',
             gemini: 'Unavailable',
           });
         }
       } catch {
         setHealthStatus({
-          overpass: 'Offline / Static Mode',
-          nominatim: 'Offline / Static Mode',
+          googleMaps: 'Offline / Static Mode',
+          googleSearch: 'Offline / Static Mode',
           gemini: 'Unavailable offline',
         });
       }
@@ -121,10 +119,9 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
   const handleSaveConfig = async () => {
     await db.settings.update('default', {
       scoringWeights: weights,
-      overpassRequestDelayMs: Math.max(500, Math.min(5000, delayMs)),
       batchCategoryLimit: Math.max(2, Math.min(10, batchLimit)),
     });
-    setStatusMessage('Scoring weights and scheduler limits saved.');
+    setStatusMessage('Scoring weights and discovery settings saved.');
     await onDataChanged();
   };
 
@@ -161,7 +158,7 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
   const handleClearCache = async () => {
     await db.search_cache.clear();
     setCacheCount(0);
-    setStatusMessage('Geographical Overpass cache cleared.');
+    setStatusMessage('Local search cache cleared.');
   };
 
   const handleRemoveDnc = async (entry: DoNotContactEntry) => {
@@ -181,10 +178,10 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
     <div className="space-y-6">
       <div className="border-b border-neutral-200 dark:border-neutral-800 pb-5">
         <h1 className="text-2xl font-bold tracking-tight text-[#0A0A0A] dark:text-white">
-          Zero-Budget Monitor & Settings
+          Discovery Monitor &amp; Settings
         </h1>
         <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
-          Inspect provider health, recorded request counters, IndexedDB storage usage, scoring weights, and local JSON backups.
+          Inspect Google Maps &amp; Google Search provider health, recorded request counters, IndexedDB storage usage, scoring weights, and local JSON backups.
         </p>
       </div>
 
@@ -201,44 +198,44 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
       <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200">
         <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
         <div>
-          <p className="font-semibold">Local-Only Storage Notice (₹0 Budget)</p>
+          <p className="font-semibold">Local-First Storage Notice</p>
           <p className="mt-0.5">
-            All leads, phone evidence, verifications, and CRM records live locally in your browser&apos;s IndexedDB. Clearing browser site data will remove local records, and data does not automatically sync across devices. Use JSON Backup below regularly.
+            All leads, phone evidence, verifications, and CRM records are stored locally in your browser&apos;s IndexedDB and optionally synced with your signed-in account. Use JSON Backup below regularly.
           </p>
         </div>
       </div>
 
-      {/* Zero-Budget Usage Monitoring Grid */}
+      {/* Usage Monitoring Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-4 space-y-2">
-          <p className="text-xs font-semibold">Overpass API (Primary)</p>
-          <p className="text-xs text-neutral-500">{healthStatus.overpass}</p>
+          <p className="text-xs font-semibold">Google Maps &amp; Places API</p>
+          <p className="text-xs text-neutral-500">{healthStatus.googleMaps}</p>
           <p className="text-xs font-mono tabular-nums">
-            Requests: {settings.recordedOverpassRequests} · Failed: {settings.failedOverpassRequests}
+            Places queries: {settings.recordedGoogleMapsRequests ?? 0} · Failed: {settings.failedGoogleMapsRequests ?? 0}
           </p>
-          <p className="text-[11px] text-neutral-500">Quota: Unknown (Public Fair Use)</p>
+          <p className="text-[11px] text-neutral-500">Interactive Map + Places API (New)</p>
         </div>
 
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-4 space-y-2">
-          <p className="text-xs font-semibold">OpenStreetMap Nominatim</p>
-          <p className="text-xs text-neutral-500">{healthStatus.nominatim}</p>
+          <p className="text-xs font-semibold">Google Geocoding API</p>
+          <p className="text-xs text-neutral-500">{healthStatus.googleMaps}</p>
           <p className="text-xs font-mono tabular-nums">
-            Requests: {settings.recordedNominatimRequests} · Failed: {settings.failedNominatimRequests}
+            Requests: {settings.recordedGeocodingRequests ?? 0} · Failed: {settings.failedGeocodingRequests ?? 0}
           </p>
-          <p className="text-[11px] text-neutral-500">Rate limit: Max 1 req/sec policy</p>
+          <p className="text-[11px] text-neutral-500">Locality &amp; coordinate resolution</p>
         </div>
 
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-4 space-y-2">
-          <p className="text-xs font-semibold">Optional Gemini AI</p>
-          <p className="text-xs text-neutral-500">{healthStatus.gemini}</p>
+          <p className="text-xs font-semibold">Google Search &amp; Gemini Grounding</p>
+          <p className="text-xs text-neutral-500">{healthStatus.googleSearch}</p>
           <p className="text-xs font-mono tabular-nums">
-            Requests: {settings.recordedGeminiRequests} · Failed: {settings.failedGeminiRequests}
+            Requests: {settings.recordedGeminiRequests ?? 0} · Failed: {settings.failedGeminiRequests ?? 0}
           </p>
-          <p className="text-[11px] text-neutral-500">Quota balance: Unknown (Managed by Google AI Studio)</p>
+          <p className="text-[11px] text-neutral-500">Web search &amp; outreach drafting</p>
         </div>
 
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-4 space-y-2">
-          <p className="text-xs font-semibold">IndexedDB & Cache</p>
+          <p className="text-xs font-semibold">IndexedDB &amp; Cache</p>
           <p className="text-xs font-mono tabular-nums">
             Storage: {storageInfo?.usageMb ?? 'Unknown'} / {storageInfo?.quotaMb ?? 'Unknown'}
           </p>
@@ -258,7 +255,7 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
       {/* Theme, Logo, Backups & Scoring */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-5 space-y-5">
-          <h2 className="text-sm font-semibold">Appearance, Branding & Backups</h2>
+          <h2 className="text-sm font-semibold">Appearance, Branding &amp; Backups</h2>
 
           <div className="flex items-center justify-between">
             <span className="text-xs text-neutral-600 dark:text-neutral-300">Interface Theme</span>
@@ -310,7 +307,7 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
           </div>
 
           <div className="space-y-2 pt-3 border-t border-neutral-200 dark:border-neutral-800">
-            <p className="text-xs font-medium">Database JSON Backup & Restore</p>
+            <p className="text-xs font-medium">Database JSON Backup &amp; Restore</p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -329,7 +326,7 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Configurable Scoring Weights & Overpass Scheduler */}
+        {/* Configurable Scoring Weights */}
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Lead Scoring Weights (Total: {totalWeight})</h2>
@@ -370,21 +367,9 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-neutral-200 dark:border-neutral-800 text-xs">
+          <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 text-xs">
             <div>
-              <label className="block text-neutral-500 mb-1">Batch Delay (ms)</label>
-              <input
-                type="number"
-                min={500}
-                max={5000}
-                step={100}
-                value={delayMs}
-                onChange={(e) => setDelayMs(Number(e.target.value))}
-                className="w-full rounded border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-[#0A0A0A] px-2.5 py-1.5 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-neutral-500 mb-1">Categories / Batch</label>
+              <label className="block text-neutral-500 mb-1">Categories / Discovery Run</label>
               <input
                 type="number"
                 min={2}
@@ -439,7 +424,7 @@ export const ZeroBudgetSettingsView: React.FC<ZeroBudgetSettingsViewProps> = ({
         </div>
 
         <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] p-5 space-y-3">
-          <h2 className="text-sm font-semibold">Recent System & Audit Logs</h2>
+          <h2 className="text-sm font-semibold">Recent System &amp; Audit Logs</h2>
           {activityLogs.length === 0 ? (
             <p className="text-xs text-neutral-500">No activity recorded yet.</p>
           ) : (

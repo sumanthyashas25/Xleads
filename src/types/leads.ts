@@ -104,13 +104,8 @@ export interface LocationRecord {
   lat: number | null;
   lng: number | null;
   coordinateVerified: boolean;
-  source: 'preconfigured' | 'nominatim' | 'manual_pin';
+  source: 'preconfigured' | 'google_geocoding' | 'manual_pin';
   cachedAt: string;
-}
-
-export interface OsmTagFilter {
-  key: string;
-  value?: string | string[];
 }
 
 export type CategoryGroup =
@@ -128,8 +123,6 @@ export interface CategoryDefinition {
   id: string;
   name: string;
   group: CategoryGroup;
-  osmFilters: OsmTagFilter[];
-  manualDiscoveryOnly?: boolean;
   recommendedServices: XmaxService[];
   isCustom?: boolean;
 }
@@ -138,13 +131,11 @@ export interface SourceRecord {
   id: string;
   businessId: string;
   provider:
-    | 'OpenStreetMap / Overpass'
     | 'Google Maps Places'
     | 'Google Search Grounding'
     | 'CSV Import'
     | 'XLSX Import'
     | 'Manual Entry'
-    | 'Open Directory'
     | 'Google Forms'
     | 'Gemini Grounding';
   externalId: string;
@@ -175,7 +166,12 @@ export interface WebsiteVerificationRecord {
   evidenceSummary: string;
   searchUrls: string[];
   groundingUrls?: Array<{title: string; uri: string}>;
-  verifiedBy: 'osm_inspection' | 'http_probe' | 'gemini_search_grounding' | 'gemini_maps_grounding' | 'manual_review';
+  verifiedBy:
+    | 'source_metadata'
+    | 'http_probe'
+    | 'gemini_search_grounding'
+    | 'gemini_maps_grounding'
+    | 'manual_review';
   verifiedAt: string;
   notes?: string;
 }
@@ -193,8 +189,7 @@ export interface BusinessRecord {
   lng: number | null;
   coordinateVerified: boolean;
   distanceKm: number | null;
-  osmEntityType?: 'node' | 'way' | 'relation';
-  osmEntityId?: string;
+  googlePlaceId?: string;
   email?: string;
   openingHours?: string;
   rawWebsiteField?: string;
@@ -277,7 +272,8 @@ export interface SearchJob {
   targetQualifiedCount: number | 'max';
   websiteFilter: 'No Official Website Found' | 'All';
   phoneFilter: 'Indian Mobile Number Only' | 'Public Business Phone Available' | 'All';
-  sourceMode?: 'all' | 'google' | 'osm';
+  sourceMode?: 'all' | 'places' | 'search';
+  groundingUrls?: Array<{title: string; uri: string; provider?: string}>;
   status: 'queued' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
   businessesDiscovered: number;
   businessesProcessed: number;
@@ -342,15 +338,13 @@ export interface AppSettings {
   customLogoDataUrl?: string;
   scoringWeights: ScoringWeights;
   defaultRadiusKm: RadiusKm;
-  overpassRequestDelayMs: number;
   batchCategoryLimit: number;
   savedFilters: SavedFilterPreset[];
-  recordedOverpassRequests: number;
-  failedOverpassRequests: number;
-  recordedNominatimRequests: number;
-  failedNominatimRequests: number;
+  recordedGoogleMapsRequests: number;
+  failedGoogleMapsRequests: number;
+  recordedGeocodingRequests: number;
+  failedGeocodingRequests: number;
   recordedGeminiRequests: number;
   failedGeminiRequests: number;
-  lastOverpassError?: string;
   lastRateLimitAt?: string;
 }

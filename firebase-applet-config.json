@@ -1,11 +1,12 @@
 {
-  "projectId": "gen-lang-client-0411475132",
-  "appId": "1:759433729943:web:ca3cacc0dcdfbeafca56d2",
-  "apiKey": "AIzaSyAD7RxhjDgYzypQ83EWCPWYmo-4e_JwDkA",
-  "authDomain": "gen-lang-client-0411475132.firebaseapp.com",
-  "storageBucket": "gen-lang-client-0411475132.firebasestorage.app",
-  "messagingSenderId": "759433729943",
+  "projectId": "tera-nectar-vg33w",
+  "appId": "1:188692605589:web:5bbc459a93100870c4899c",
+  "apiKey": "AIzaSyBg7MjuRS8rsAvx4026X6wi7puywwXvXpw",
+  "authDomain": "tera-nectar-vg33w.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-xleads-53555a84-4a8f-4c80-9e60-af35fe5fa6a5",
+  "storageBucket": "tera-nectar-vg33w.firebasestorage.app",
+  "messagingSenderId": "188692605589",
   "measurementId": "",
-  "oAuthClientId": "759433729943-qqsrk0fu3gagmq5274suobuvu5u87hbo.apps.googleusercontent.com",
+  "oAuthClientId": "188692605589-3smvk4dtk6e77ni0bk0ft6p290aq3psc.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

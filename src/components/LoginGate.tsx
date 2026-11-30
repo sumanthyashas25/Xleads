@@ -1,27 +1,38 @@
 import {useState} from 'react';
-import {googleWorkspaceSignIn} from '../services/googleAuth';
-import {Shield, Sparkles, LogIn, ArrowRight, CheckCircle2} from 'lucide-react';
+import {firebaseGoogleSignIn} from '../services/googleAuth';
+import {Shield, Sparkles, LogIn, ArrowRight, CheckCircle2, ExternalLink} from 'lucide-react';
 
 interface LoginGateProps {
-  onSignedIn: (user: any, token: string) => void;
+  onSignedIn: (user: any, token?: string) => void;
 }
 
 export function LoginGate({onSignedIn}: LoginGateProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showNewTabHint, setShowNewTabHint] = useState(false);
 
   const handleSignIn = async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await googleWorkspaceSignIn();
+      setShowNewTabHint(false);
+      const res = await firebaseGoogleSignIn();
       if (res) {
-        onSignedIn(res.user, res.accessToken);
+        onSignedIn(res.user);
       } else {
         setError('Google Sign-In was cancelled or failed.');
       }
     } catch (err: any) {
-      setError(err?.message || 'Authentication failed. Please try again.');
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Sign-in popup was closed before completing. Please complete the Google sign-in prompt or try opening the app in a new browser tab.');
+        setShowNewTabHint(true);
+      } else if (code === 'auth/popup-blocked') {
+        setError('Your browser blocked the Google sign-in popup. Allow popups for this site or open the app in a new tab.');
+        setShowNewTabHint(true);
+      } else {
+        setError(err?.message || 'Authentication failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
@@ -100,9 +111,20 @@ export function LoginGate({onSignedIn}: LoginGateProps) {
           </button>
 
           {error && (
-            <p className="text-xs text-red-400 bg-red-950/60 border border-red-900 px-4 py-2 rounded-lg max-w-md">
-              {error}
-            </p>
+            <div className="text-xs text-red-300 bg-red-950/60 border border-red-900 px-4 py-3 rounded-lg max-w-md space-y-2">
+              <p>{error}</p>
+              {showNewTabHint && typeof window !== 'undefined' && (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[#F97316] hover:underline font-semibold"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open App in New Tab to Sign In
+                </a>
+              )}
+            </div>
           )}
 
           <p className="text-xs text-white/40 tracking-wider">

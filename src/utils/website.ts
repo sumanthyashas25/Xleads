@@ -123,7 +123,7 @@ export function normalizeWebsiteUrl(rawUrl: string | undefined | null): ParsedUr
   }
 }
 
-export function classifyInitialWebsiteFromOsm(params: {
+export function classifyInitialWebsiteFromSource(params: {
   rawWebsite?: string;
   socialLinks: string[];
   directoryLinks: string[];
@@ -149,7 +149,7 @@ export function classifyInitialWebsiteFromOsm(params: {
       status: 'Verification Pending',
       officialWebsiteUrl: null,
       domain: null,
-      evidence: `Only social media URL (${parsed.domain}) was listed in source tags. Independent website search still required before confirming No Official Website Found.`,
+      evidence: `Only social media URL (${parsed.domain}) was listed in source metadata. Independent website search still required before confirming No Official Website Found.`,
     };
   }
 
@@ -158,7 +158,7 @@ export function classifyInitialWebsiteFromOsm(params: {
       status: 'Verification Pending',
       officialWebsiteUrl: null,
       domain: null,
-      evidence: `Only directory URL (${parsed.domain}) was listed in source tags. Directory profiles do not prove absence of an official website.`,
+      evidence: `Only directory URL (${parsed.domain}) was listed in source metadata. Directory profiles do not prove absence of an official website.`,
     };
   }
 
@@ -171,12 +171,12 @@ export function classifyInitialWebsiteFromOsm(params: {
     };
   }
 
-  // IMPORTANT RULE (Section 12): Never mark a business as No Official Website Found solely because the OSM website field is missing.
+  // Never mark a business as No Official Website Found solely because a listing's website field is missing.
   return {
     status: 'Verification Pending',
     officialWebsiteUrl: null,
     domain: null,
-    evidence: 'No website field present in OpenStreetMap tags. Assigned Verification Pending until web search or manual review completes.',
+    evidence: 'No website field present in listing metadata. Assigned Verification Pending until web search or manual review completes.',
   };
 }
 

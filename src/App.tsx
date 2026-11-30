@@ -19,7 +19,8 @@ import {OfflineIndicator} from './components/OfflineIndicator';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {ZeroBudgetSettingsView} from './components/ZeroBudgetSettingsView';
 import {DEFAULT_APP_SETTINGS, db, ensureDatabaseSeeded} from './db/database';
-import {initGoogleWorkspaceAuth, googleWorkspaceSignOut} from './services/googleAuth';
+import {initFirebaseAuth, googleWorkspaceSignOut} from './services/googleAuth';
+import {testConnection} from './services/cloudFirestore';
 import {
   ActivityLogEntry,
   AppSettings,
@@ -58,10 +59,10 @@ export default function App() {
   const [selectedBusinessId, setSelectedBusinessId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = initGoogleWorkspaceAuth(
-      (user, token) => {
+    void testConnection();
+    const unsubscribe = initFirebaseAuth(
+      (user) => {
         setCurrentUser(user);
-        setAuthToken(token);
       },
       () => {
         setCurrentUser(null);
@@ -198,7 +199,7 @@ export default function App() {
 
   // If not signed in via Google, show stunning LoginGate
   if (!currentUser) {
-    return <LoginGate onSignedIn={(user, token) => { setCurrentUser(user); setAuthToken(token); }} />;
+    return <LoginGate onSignedIn={(user, token) => { setCurrentUser(user); if (token) setAuthToken(token); }} />;
   }
 
   return (
@@ -206,7 +207,7 @@ export default function App() {
       {gmpQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
-            Google Maps Platform quota reached. Visit{' '}
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
               href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
               target="_blank"

@@ -6,7 +6,7 @@ import {isValidLatLng} from '../utils/geo';
 import {buildPhoneRecords} from '../utils/phone';
 import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
 import {sanitizePlainText} from '../utils/security';
-import {classifyInitialWebsiteFromOsm} from '../utils/website';
+import {classifyInitialWebsiteFromSource} from '../utils/website';
 
 export interface ImportSummary {
   importedCount: number;
@@ -94,7 +94,7 @@ export async function importLeadsFromFile(file: File): Promise<ImportSummary> {
       defaultStatus: 'Published',
     });
 
-    const siteInfo = classifyInitialWebsiteFromOsm({
+    const siteInfo = classifyInitialWebsiteFromSource({
       rawWebsite,
       socialLinks: [],
       directoryLinks: [],

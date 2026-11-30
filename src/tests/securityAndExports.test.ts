@@ -33,8 +33,8 @@ const sampleBiz: BusinessRecord = {
   leadPriority: 'High',
   scoreBreakdown: [],
   recommendedServices: ['Website design', 'SEO', 'Social media marketing'],
-  sourceSummary: 'OpenStreetMap / Overpass',
-  primarySourceUrl: 'https://www.openstreetmap.org/node/123',
+  sourceSummary: 'Google Maps Places',
+  primarySourceUrl: 'https://maps.google.com/?cid=123',
   lastCheckedAt: '2026-01-02T00:00:00.000Z',
   createdAt: '2026-01-02T00:00:00.000Z',
   updatedAt: '2026-01-02T00:00:00.000Z',
@@ -50,15 +50,15 @@ const samplePhone: PhoneNumberRecord = {
   normalizedPhone: '+91 98450 11223',
   whatsappDigits: '919845011223',
   type: 'mobile',
-  source: 'OpenStreetMap',
-  sourceUrl: 'https://www.openstreetmap.org/node/123',
+  source: 'Google Maps Places',
+  sourceUrl: 'https://maps.google.com/?cid=123',
   retrievedAt: '2026-01-02T00:00:00.000Z',
   verificationStatus: 'Published',
 };
 
 describe('Security Sanitization, Safe CSV/XLSX Exports & Non-AI Templates', () => {
   it('blocks dangerous URL schemes and permits safe external schemes', () => {
-    expect(isSafeExternalUrl('https://www.openstreetmap.org/node/1')).toBe(true);
+    expect(isSafeExternalUrl('https://maps.google.com/?cid=1')).toBe(true);
     expect(isSafeExternalUrl('http://example.in')).toBe(true);
     expect(isSafeExternalUrl('tel:+919845011223')).toBe(true);
     expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);

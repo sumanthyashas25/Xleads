@@ -1,0 +1,68 @@
+{
+  "entities": {
+    "BusinessRecord": {
+      "title": "BusinessRecord",
+      "description": "Discovered local business lead and website verification profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "normalizedName": { "type": "string", "maxLength": 240 },
+        "categoryIds": { "type": "array" },
+        "categoryNames": { "type": "array" },
+        "primaryArea": { "type": "string", "maxLength": 160 },
+        "searchLocationId": { "type": "string", "maxLength": 128 },
+        "address": { "type": "string", "maxLength": 500 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "coordinateVerified": { "type": "boolean" },
+        "distanceKm": { "type": "number" },
+        "websiteStatus": { "type": "string", "maxLength": 64 },
+        "officialWebsiteUrl": { "type": "string", "maxLength": 500 },
+        "websiteDomain": { "type": "string", "maxLength": 255 },
+        "websiteVerifiedAt": { "type": "string", "maxLength": 64 },
+        "qualificationStatus": { "type": "string", "maxLength": 64 },
+        "leadScore": { "type": "number" },
+        "leadPriority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "scoreBreakdown": { "type": "array" },
+        "recommendedServices": { "type": "array" },
+        "sourceSummary": { "type": "string", "maxLength": 240 },
+        "primarySourceUrl": { "type": "string", "maxLength": 1000 },
+        "lastCheckedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "potentialDuplicateIds": { "type": "array" },
+        "duplicateReviewFlag": { "type": "boolean" },
+        "doNotContact": { "type": "boolean" }
+      },
+      "required": ["id", "name", "normalizedName", "websiteStatus", "qualificationStatus", "leadScore", "leadPriority", "createdAt", "updatedAt"]
+    },
+    "CrmRecord": {
+      "title": "CrmRecord",
+      "description": "Agency CRM pipeline state and follow-up tracking for a business lead",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stage": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "estimatedValueInr": { "type": "number" },
+        "serviceRequirements": { "type": "array" },
+        "nextFollowUpAt": { "type": "string", "maxLength": 64 },
+        "lastContactedAt": { "type": "string", "maxLength": 64 },
+        "googleFormId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["businessId", "stage", "notes", "serviceRequirements", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessRecord" },
+      "description": "User-scoped business leads synced from IndexedDB"
+    },
+    "/users/{userId}/crm/{businessId}": {
+      "schema": { "$ref": "#/entities/CrmRecord" },
+      "description": "User-scoped CRM pipeline records synced from IndexedDB"
+    }
+  }
+}

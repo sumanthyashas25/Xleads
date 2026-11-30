@@ -58,7 +58,7 @@ export interface DuplicateCheckResult {
 
 /**
  * Evaluates whether an incoming business record matches an existing record.
- * - Exact OSM entity match -> merge
+ * - Exact Google Place ID match -> merge
  * - Same independent website domain + same/similar name -> merge
  * - High name similarity (>= 0.8) + close proximity (< 120m) -> merge
  * - Shared phone number with high name similarity (>= 0.65) & close proximity (< 350m) -> merge
@@ -74,17 +74,16 @@ export function evaluateDuplicateCandidate(params: {
   const incomingPhoneSet = new Set(incomingPhones.map((p) => p.normalizedPhone));
 
   for (const existing of existingBusinesses) {
-    // 1. Exact OSM Entity ID
+    // 1. Exact Google Place ID
     if (
-      incoming.osmEntityType &&
-      incoming.osmEntityId &&
-      existing.osmEntityType === incoming.osmEntityType &&
-      existing.osmEntityId === incoming.osmEntityId
+      incoming.googlePlaceId &&
+      existing.googlePlaceId &&
+      existing.googlePlaceId === incoming.googlePlaceId
     ) {
       return {
         action: 'merge',
         matchedBusiness: existing,
-        reason: `Exact OSM entity match (${existing.osmEntityType}/${existing.osmEntityId})`,
+        reason: `Exact Google Place ID match (${existing.googlePlaceId})`,
       };
     }
 

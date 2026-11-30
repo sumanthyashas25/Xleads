@@ -5,16 +5,19 @@ import {
   LocationRecord,
   PhoneNumberRecord,
   RadiusKm,
-  SearchBatch,
   SearchJob,
 } from '../types/leads';
 import {evaluateDuplicateCandidate, normalizeBusinessName} from '../utils/dedupe';
 import {isValidLatLng} from '../utils/geo';
 import {safeFetchJson} from '../utils/http';
-import {ParsedOsmBusiness, searchGoogleMapsPlaces} from './googlePlacesDiscovery';
+import {
+  geocodeLocationViaPlacesSdk,
+  ParsedDiscoveredBusiness,
+  searchGoogleMapsPlaces,
+} from './googlePlacesDiscovery';
 import {buildPhoneRecords} from '../utils/phone';
 import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
-import {classifyInitialWebsiteFromOsm, normalizeWebsiteUrl} from '../utils/website';
+import {classifyInitialWebsiteFromSource, normalizeWebsiteUrl} from '../utils/website';
 
 const activeControllers = new Map<string, {cancelled: boolean; paused: boolean}>();
 
@@ -25,7 +28,7 @@ export async function geocodeLocationQuery(query: string): Promise<LocationRecor
   const settings = await db.settings.get('default');
   if (settings) {
     await db.settings.update('default', {
-      recordedNominatimRequests: (settings.recordedNominatimRequests ?? 0) + 1,
+      recordedGeocodingRequests: (settings.recordedGeocodingRequests ?? 0) + 1,
     });
   }
 
@@ -38,6 +41,8 @@ export async function geocodeLocationQuery(query: string): Promise<LocationRecor
       city: string;
       state: string;
     }>;
+    quotaExceeded?: boolean;
+    fallbackAvailable?: boolean;
     error?: string;
   }>('/api/discovery/geocode', {
     method: 'POST',
@@ -45,33 +50,51 @@ export async function geocodeLocationQuery(query: string): Promise<LocationRecor
     body: JSON.stringify({query: clean}),
   });
 
-  if (!res.ok || !res.data?.results) {
+  if (res.status === 429 || res.data?.quotaExceeded) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
     if (settings) {
       await db.settings.update('default', {
-        failedNominatimRequests: (settings.failedNominatimRequests ?? 0) + 1,
+        failedGeocodingRequests: (settings.failedGeocodingRequests ?? 0) + 1,
       });
     }
-    throw new Error(res.data?.error || res.errorText || `Geocoding failed (HTTP ${res.status})`);
+    throw new Error(res.data?.error || 'Google Maps Geocoding quota reached.');
   }
 
-  const now = new Date().toISOString();
-  const locations: LocationRecord[] = res.data.results.map((r) => ({
-    id: `loc-nom-${r.placeId}`,
-    name: r.displayName.split(',')[0].trim() || clean,
-    areaGroup: r.city ? `${r.city}, ${r.state || 'India'}` : r.state || 'India',
-    city: r.city || clean,
-    state: r.state || 'India',
-    country: 'India',
-    lat: isValidLatLng(r.lat, r.lng) ? r.lat : null,
-    lng: isValidLatLng(r.lat, r.lng) ? r.lng : null,
-    coordinateVerified: isValidLatLng(r.lat, r.lng),
-    source: 'nominatim',
-    cachedAt: now,
-  }));
+  let locations: LocationRecord[] = [];
+
+  if (res.ok && res.data?.results) {
+    const now = new Date().toISOString();
+    locations = res.data.results.map((r) => ({
+      id: `loc-gmaps-${r.placeId}`,
+      name: r.displayName.split(',')[0].trim() || clean,
+      areaGroup: r.city ? `${r.city}, ${r.state || 'India'}` : r.state || 'India',
+      city: r.city || clean,
+      state: r.state || 'India',
+      country: 'India',
+      lat: isValidLatLng(r.lat, r.lng) ? r.lat : null,
+      lng: isValidLatLng(r.lat, r.lng) ? r.lng : null,
+      coordinateVerified: isValidLatLng(r.lat, r.lng),
+      source: 'google_geocoding',
+      cachedAt: now,
+    }));
+  } else {
+    // Fallback to Google Maps Places JS SDK when server Geocoding REST is restricted
+    locations = await geocodeLocationViaPlacesSdk(clean);
+    if (locations.length === 0) {
+      if (settings) {
+        await db.settings.update('default', {
+          failedGeocodingRequests: (settings.failedGeocodingRequests ?? 0) + 1,
+        });
+      }
+      throw new Error(res.data?.error || res.errorText || `Geocoding failed (HTTP ${res.status})`);
+    }
+  }
 
   if (locations.length > 0) {
     await db.locations.bulkPut(locations);
-    await logActivity('search', `Resolved coordinates for "${clean}" via OpenStreetMap Nominatim.`);
+    await logActivity('search', `Resolved coordinates for "${clean}" via Google Maps.`);
   }
 
   return locations;
@@ -84,7 +107,7 @@ export async function createSearchJob(params: {
   targetQualifiedCount: number | 'max';
   websiteFilter: 'No Official Website Found' | 'All';
   phoneFilter: 'Indian Mobile Number Only' | 'Public Business Phone Available' | 'All';
-  sourceMode?: 'all' | 'google' | 'osm';
+  sourceMode?: 'all' | 'places' | 'search';
 }): Promise<SearchJob> {
   if (!params.location.coordinateVerified || params.location.lat === null || params.location.lng === null) {
     throw new Error('Selected location has unverified coordinates. Resolve or pin coordinates on the map first.');
@@ -94,39 +117,8 @@ export async function createSearchJob(params: {
   }
 
   const sourceMode = params.sourceMode ?? 'all';
-  const settings = await db.settings.get('default');
-  const batchSize = Math.max(2, Math.min(8, settings?.batchCategoryLimit ?? 5));
   const now = new Date().toISOString();
   const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-  const searchableOsm = params.categories.filter((c) => !c.manualDiscoveryOnly && c.osmFilters.length > 0);
-  const manualOnly = params.categories.filter((c) => c.manualDiscoveryOnly || c.osmFilters.length === 0);
-
-  const batches: SearchBatch[] = [];
-  if (sourceMode !== 'google') {
-    for (let i = 0; i < searchableOsm.length; i += batchSize) {
-      const slice = searchableOsm.slice(i, i + batchSize);
-      batches.push({
-        id: `${jobId}-batch-${batches.length}`,
-        jobId,
-        batchIndex: batches.length,
-        categoryIds: slice.map((c) => c.id),
-        categoryNames: slice.map((c) => c.name),
-        status: 'pending',
-        attempts: 0,
-        discoveredCount: 0,
-      });
-    }
-  }
-
-  if (manualOnly.length > 0 && sourceMode === 'osm') {
-    await logActivity(
-      'search',
-      `Skipped ${manualOnly.length} category(ies) without Overpass tags in OSM-only mode: ${manualOnly.map((c) => c.name).join(', ')}.`
-    );
-  }
-
-  const hasAnyAutomatedSource = sourceMode !== 'osm' || batches.length > 0;
 
   const job: SearchJob = {
     id: jobId,
@@ -141,7 +133,8 @@ export async function createSearchJob(params: {
     websiteFilter: params.websiteFilter,
     phoneFilter: params.phoneFilter,
     sourceMode,
-    status: hasAnyAutomatedSource ? 'queued' : 'failed',
+    groundingUrls: [],
+    status: 'queued',
     businessesDiscovered: 0,
     businessesProcessed: 0,
     phoneNumbersFound: 0,
@@ -155,18 +148,11 @@ export async function createSearchJob(params: {
     failedRequests: 0,
     completedCategories: 0,
     totalCategories: params.categories.length,
-    errorMessage: hasAnyAutomatedSource
-      ? undefined
-      : 'All selected categories require manual discovery when searching OpenStreetMap only.',
     createdAt: now,
     updatedAt: now,
   };
 
   await db.search_jobs.put(job);
-  if (batches.length > 0) {
-    await db.search_batches.bulkPut(batches);
-  }
-
   return job;
 }
 
@@ -180,15 +166,25 @@ export function cancelSearchJob(jobId: string): void {
   if (ctrl) ctrl.cancelled = true;
 }
 
-
-
 async function fetchGoogleSearchGroundedLeads(params: {
   location: LocationRecord;
   radiusKm: number;
   categories: CategoryDefinition[];
   allCategories: CategoryDefinition[];
   retrievedAt: string;
-}): Promise<{businesses: ParsedOsmBusiness[]; available: boolean; notices: string[]}> {
+}): Promise<{
+  businesses: ParsedDiscoveredBusiness[];
+  available: boolean;
+  groundingUrls: Array<{title: string; uri: string; provider?: string}>;
+  notices: string[];
+}> {
+  const settings = await db.settings.get('default');
+  if (settings) {
+    await db.settings.update('default', {
+      recordedGeminiRequests: (settings.recordedGeminiRequests ?? 0) + 1,
+    });
+  }
+
   const res = await safeFetchJson<{
     available: boolean;
     leads?: Array<{
@@ -200,6 +196,7 @@ async function fetchGoogleSearchGroundedLeads(params: {
       sourceUrl: string;
       provider: string;
     }>;
+    groundingUrls?: Array<{title: string; uri: string; provider?: string}>;
     notices?: string[];
     error?: string;
   }>('/api/discovery/google-leads', {
@@ -215,16 +212,34 @@ async function fetchGoogleSearchGroundedLeads(params: {
     }),
   });
 
+  if (res.status === 429) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  }
+
   if (!res.ok || !res.data) {
+    if (settings) {
+      await db.settings.update('default', {
+        failedGeminiRequests: (settings.failedGeminiRequests ?? 0) + 1,
+      });
+    }
     return {
       businesses: [],
       available: false,
+      groundingUrls: [],
       notices: [res.data?.error || res.errorText || 'Google Search discovery endpoint unreachable.'],
     };
   }
 
+  if (!res.data.available && settings) {
+    await db.settings.update('default', {
+      failedGeminiRequests: (settings.failedGeminiRequests ?? 0) + 1,
+    });
+  }
+
   const rawLeads = res.data.leads ?? [];
-  const parsed: ParsedOsmBusiness[] = [];
+  const parsed: ParsedDiscoveredBusiness[] = [];
 
   for (let idx = 0; idx < rawLeads.length; idx++) {
     const lead = rawLeads[idx];
@@ -259,16 +274,17 @@ async function fetchGoogleSearchGroundedLeads(params: {
       else if (parsedUrl.classification === 'directory') directoryLinks.push(parsedUrl.normalizedUrl);
     }
 
-    const websiteInfo = classifyInitialWebsiteFromOsm({
+    const websiteInfo = classifyInitialWebsiteFromSource({
       rawWebsite,
       socialLinks,
       directoryLinks,
     });
 
     const matchedCat =
-      params.categories.find((c) =>
-        c.name.toLowerCase().includes((lead.categoryName || '').toLowerCase()) ||
-        (lead.categoryName || '').toLowerCase().includes(c.name.toLowerCase().split(' ')[0])
+      params.categories.find(
+        (c) =>
+          c.name.toLowerCase().includes((lead.categoryName || '').toLowerCase()) ||
+          (lead.categoryName || '').toLowerCase().includes(c.name.toLowerCase().split(' ')[0])
       ) ?? params.categories[0];
 
     const qualificationStatus = determineQualificationStatus({
@@ -339,12 +355,13 @@ async function fetchGoogleSearchGroundedLeads(params: {
   return {
     businesses: parsed,
     available: res.data.available,
+    groundingUrls: res.data.groundingUrls ?? [],
     notices: res.data.notices ?? [],
   };
 }
 
 async function persistParsedLeads(params: {
-  items: ParsedOsmBusiness[];
+  items: ParsedDiscoveredBusiness[];
   job: SearchJob;
   allCategories: CategoryDefinition[];
   existingBusinesses: BusinessRecord[];
@@ -361,6 +378,12 @@ async function persistParsedLeads(params: {
 
   for (const item of items) {
     if (ctrl.cancelled || ctrl.paused) break;
+    if (
+      job.targetQualifiedCount !== 'max' &&
+      job.businessesDiscovered >= job.targetQualifiedCount
+    ) {
+      break;
+    }
 
     job.businessesProcessed += 1;
 
@@ -404,6 +427,9 @@ async function persistParsedLeads(params: {
       target.categoryNames = mergedCatNames.length > 0 ? mergedCatNames : target.categoryNames;
       target.lastCheckedAt = nowIso;
       target.updatedAt = nowIso;
+      if (!target.googlePlaceId && item.business.googlePlaceId) {
+        target.googlePlaceId = item.business.googlePlaceId;
+      }
       if (!target.address && item.business.address) target.address = item.business.address;
       if (!target.email && item.business.email) target.email = item.business.email;
       if (!target.openingHours && item.business.openingHours) target.openingHours = item.business.openingHours;
@@ -529,7 +555,6 @@ export async function runSearchJob(
 
   const allCategories = await db.categories.toArray();
   const selectedCats = allCategories.filter((c) => job.categoryIds.includes(c.id));
-  const batches = await db.search_batches.where('jobId').equals(jobId).sortBy('batchIndex');
   const settings = await db.settings.get('default');
   const dncList = await db.do_not_contact.toArray();
   const dncPhones = new Set(
@@ -555,32 +580,53 @@ export async function runSearchJob(
 
   let anyGoogleSucceeded = false;
   const googleNotices: string[] = [];
+  const sourceMode = job.sourceMode ?? 'all';
 
   try {
     if (!ctrl.cancelled && !ctrl.paused) {
       const nowIso = new Date().toISOString();
+      const shouldRunPlaces = sourceMode === 'all' || sourceMode === 'places';
+      const shouldRunSearch = sourceMode === 'all' || sourceMode === 'search';
+
       const [placesRes, searchRes] = await Promise.all([
-        searchGoogleMapsPlaces({
-          location,
-          radiusKm: job.radiusKm,
-          categories: selectedCats,
-          allCategories,
-          retrievedAt: nowIso,
-        }),
-        fetchGoogleSearchGroundedLeads({
-          location,
-          radiusKm: job.radiusKm,
-          categories: selectedCats,
-          allCategories,
-          retrievedAt: nowIso,
-        }),
+        shouldRunPlaces
+          ? searchGoogleMapsPlaces({
+              location,
+              radiusKm: job.radiusKm,
+              categories: selectedCats,
+              allCategories,
+              retrievedAt: nowIso,
+            })
+          : Promise.resolve({businesses: [], available: false, requestsMade: 0, failedRequests: 0, error: undefined as string | undefined}),
+        shouldRunSearch
+          ? fetchGoogleSearchGroundedLeads({
+              location,
+              radiusKm: job.radiusKm,
+              categories: selectedCats,
+              allCategories,
+              retrievedAt: nowIso,
+            })
+          : Promise.resolve({businesses: [], available: false, groundingUrls: [], notices: []}),
       ]);
 
+      if (shouldRunPlaces && settings && placesRes.requestsMade > 0) {
+        await db.settings.update('default', {
+          recordedGoogleMapsRequests:
+            (settings.recordedGoogleMapsRequests ?? 0) + placesRes.requestsMade,
+          failedGoogleMapsRequests:
+            (settings.failedGoogleMapsRequests ?? 0) + placesRes.failedRequests,
+        });
+      }
+
       if (placesRes.available) anyGoogleSucceeded = true;
-      else if (placesRes.error) googleNotices.push(placesRes.error);
+      else if (shouldRunPlaces && placesRes.error) googleNotices.push(placesRes.error);
 
       if (searchRes.available) anyGoogleSucceeded = true;
-      else if (searchRes.notices.length > 0) googleNotices.push(...searchRes.notices);
+      else if (shouldRunSearch && searchRes.notices.length > 0) googleNotices.push(...searchRes.notices);
+
+      if (searchRes.groundingUrls.length > 0) {
+        job.groundingUrls = searchRes.groundingUrls;
+      }
 
       const googleItems = [...placesRes.businesses, ...searchRes.businesses];
       if (googleItems.length > 0) {
@@ -600,7 +646,10 @@ export async function runSearchJob(
 
     job.completedCategories = job.totalCategories;
     job.status = anyGoogleSucceeded ? 'completed' : 'failed';
-    job.errorMessage = anyGoogleSucceeded ? undefined : googleNotices[0] || 'Google discovery failed to return results.';
+    job.failedRequests = anyGoogleSucceeded ? 0 : 1;
+    job.errorMessage = anyGoogleSucceeded
+      ? undefined
+      : googleNotices[0] || 'Google Maps & Search discovery failed to return results.';
     job.completedAt = new Date().toISOString();
     job.updatedAt = job.completedAt;
     await db.search_jobs.put({...job});
@@ -608,7 +657,7 @@ export async function runSearchJob(
 
     await logActivity(
       'search',
-      `Completed Google search in ${job.locationName} (${job.radiusKm} km): ${job.businessesDiscovered} lead(s) saved.`
+      `Completed Google Maps & Search discovery in ${job.locationName} (${job.radiusKm} km): ${job.businessesDiscovered} lead(s) saved.`
     );
 
     return job;
@@ -621,14 +670,6 @@ export async function retryFailedBatches(
   jobId: string,
   onProgress?: (job: SearchJob) => void
 ): Promise<SearchJob> {
-  const batches = await db.search_batches.where('jobId').equals(jobId).toArray();
-  for (const b of batches) {
-    if (b.status === 'failed') {
-      b.status = 'pending';
-      b.error = undefined;
-      await db.search_batches.put(b);
-    }
-  }
   await db.search_jobs.update(jobId, {
     failedRequests: 0,
     errorMessage: undefined,

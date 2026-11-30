@@ -1,18 +1,14 @@
 /**
- * Optional Cloudflare Workers Free proxy for X.MAX LEADS
- * Deploy when hosting the frontend on Cloudflare Pages Free and needing CORS/rate-limit control.
+ * Optional Cloudflare Workers proxy for X.MAX LEADS
+ * Deploy when hosting the frontend on Cloudflare Pages and proxying Google Maps Geocoding.
  */
 
 export interface Env {
   ALLOWED_ORIGIN?: string;
+  GOOGLE_MAPS_API_KEY?: string;
 }
 
-const APPROVED_OVERPASS_URLS = [
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
-];
-const APPROVED_NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+const GOOGLE_GEOCODE_ENDPOINT = 'https://maps.googleapis.com/maps/api/geocode/json';
 
 function corsHeaders(origin: string | null, allowedOrigin?: string): Record<string, string> {
   const allow = allowedOrigin && origin === allowedOrigin ? allowedOrigin : origin || '*';
@@ -35,58 +31,15 @@ export default {
 
     const url = new URL(request.url);
 
-    if (request.method === 'POST' && url.pathname === '/api/discovery/overpass') {
-      const body = (await request.json().catch(() => null)) as {query?: string} | null;
-      if (!body?.query || !body.query.includes('[out:json]') || body.query.length > 15_000) {
-        return new Response(JSON.stringify({error: 'Invalid Overpass QL payload'}), {
-          status: 400,
+    if (request.method === 'POST' && url.pathname === '/api/discovery/geocode') {
+      const apiKey = env.GOOGLE_MAPS_API_KEY?.trim();
+      if (!apiKey) {
+        return new Response(JSON.stringify({error: 'Google Maps API key is not configured.'}), {
+          status: 503,
           headers: {...headers, 'Content-Type': 'application/json'},
         });
       }
 
-      let lastStatus = 502;
-      let lastText = JSON.stringify({error: 'Overpass mirrors unavailable'});
-      let retryAfter: string | null = null;
-
-      for (const endpoint of APPROVED_OVERPASS_URLS) {
-        try {
-          const upstream = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-              Accept: '*/*',
-              'User-Agent': 'XMAX-LEADS-CF-Worker/1.0',
-            },
-            body: new URLSearchParams({data: body.query}).toString(),
-          });
-
-          if (upstream.ok) {
-            const data = await upstream.json();
-            return new Response(JSON.stringify({endpoint, data}), {
-              status: 200,
-              headers: {...headers, 'Content-Type': 'application/json'},
-            });
-          }
-
-          lastStatus = upstream.status;
-          retryAfter = upstream.headers.get('Retry-After');
-          lastText = await upstream.text();
-        } catch {
-          // Try next Overpass mirror
-        }
-      }
-
-      return new Response(lastText, {
-        status: lastStatus,
-        headers: {
-          ...headers,
-          'Content-Type': 'application/json',
-          ...(retryAfter ? {'Retry-After': retryAfter} : {}),
-        },
-      });
-    }
-
-    if (request.method === 'POST' && url.pathname === '/api/discovery/geocode') {
       const body = (await request.json().catch(() => null)) as {query?: string} | null;
       const q = body?.query?.trim();
       if (!q || q.length < 2 || q.length > 160) {
@@ -97,23 +50,67 @@ export default {
       }
 
       const params = new URLSearchParams({
-        q: `${q}, India`,
-        format: 'jsonv2',
-        addressdetails: '1',
-        limit: '5',
-        countrycodes: 'in',
+        address: q,
+        components: 'country:IN',
+        region: 'in',
+        language: 'en',
+        key: apiKey,
       });
 
-      const upstream = await fetch(`${APPROVED_NOMINATIM_URL}?${params.toString()}`, {
+      const upstream = await fetch(`${GOOGLE_GEOCODE_ENDPOINT}?${params.toString()}`, {
         headers: {
-          'User-Agent': 'XMAX-LEADS-CF-Worker/1.0',
           Accept: 'application/json',
+          'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
         },
       });
 
-      const text = await upstream.text();
-      return new Response(text, {
-        status: upstream.status,
+      const data = (await upstream.json().catch(() => ({}))) as {
+        status?: string;
+        error_message?: string;
+        results?: Array<{
+          formatted_address?: string;
+          place_id?: string;
+          geometry?: {location?: {lat?: number; lng?: number}};
+        }>;
+      };
+
+      if (
+        upstream.status === 429 ||
+        data.status === 'OVER_QUERY_LIMIT' ||
+        data.status === 'OVER_DAILY_LIMIT' ||
+        data.status === 'RESOURCE_EXHAUSTED'
+      ) {
+        return new Response(
+          JSON.stringify({
+            error: data.error_message || 'Google Maps Platform quota exceeded',
+            quotaExceeded: true,
+          }),
+          {
+            status: 429,
+            headers: {...headers, 'Content-Type': 'application/json'},
+          }
+        );
+      }
+
+      if (!upstream.ok || (data.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS')) {
+        return new Response(
+          JSON.stringify({error: data.error_message || `Geocoding error (${data.status || upstream.status})`}),
+          {
+            status: upstream.status >= 400 ? upstream.status : 502,
+            headers: {...headers, 'Content-Type': 'application/json'},
+          }
+        );
+      }
+
+      const results = (data.results ?? []).slice(0, 5).map((item) => ({
+        displayName: item.formatted_address || q,
+        lat: item.geometry?.location?.lat ?? 0,
+        lng: item.geometry?.location?.lng ?? 0,
+        placeId: item.place_id,
+      }));
+
+      return new Response(JSON.stringify({results}), {
+        status: 200,
         headers: {...headers, 'Content-Type': 'application/json'},
       });
     }

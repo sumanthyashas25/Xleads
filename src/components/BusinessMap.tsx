@@ -1,13 +1,18 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import L from 'leaflet';
+import React, {useEffect, useState} from 'react';
 import {
   APIProvider,
   AdvancedMarker,
+  Circle,
   InfoWindow,
   Map as GoogleMap,
   Pin,
   useAdvancedMarkerRef,
 } from '@vis.gl/react-google-maps';
+import {MapPin} from 'lucide-react';
+import {
+  getCachedGoogleMapsClientKey,
+  resolveGoogleMapsClientKey,
+} from '../services/googlePlacesDiscovery';
 import {BusinessRecord, RadiusKm} from '../types/leads';
 import {formatDistance} from '../utils/geo';
 
@@ -21,8 +26,6 @@ interface BusinessMapProps {
   onSelectBusiness?: (business: BusinessRecord) => void;
   heightClass?: string;
 }
-
-const GOOGLE_MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
 
 function getStatusColor(status: BusinessRecord['websiteStatus']): string {
   switch (status) {
@@ -73,7 +76,7 @@ const GoogleMarkerItem: React.FC<{
                   setOpen(false);
                   onSelect(business);
                 }}
-                className="mt-2 w-full rounded bg-[#E50914] px-2 py-1 text-xs font-medium text-white"
+                className="mt-2 w-full rounded bg-[#E50914] px-2 py-1 text-xs font-medium text-white cursor-pointer"
               >
                 Open Profile
               </button>
@@ -95,138 +98,30 @@ export const BusinessMap: React.FC<BusinessMapProps> = ({
   onSelectBusiness,
   heightClass = 'h-[420px]',
 }) => {
-  const [mapEngine, setMapEngine] = useState<'osm' | 'google'>('osm');
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const leafletMapRef = useRef<L.Map | null>(null);
-  const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const [apiKey, setApiKey] = useState<string>(() => getCachedGoogleMapsClientKey());
+  const [loadingKey, setLoadingKey] = useState<boolean>(() => !getCachedGoogleMapsClientKey());
 
-  const hasGoogleKey = Boolean(GOOGLE_MAPS_KEY && GOOGLE_MAPS_KEY.trim().length > 8);
-
-  // Initialize Leaflet OpenStreetMap instance
   useEffect(() => {
-    if (mapEngine !== 'osm') return;
-    if (!mapContainerRef.current) return;
-
-    if (!leafletMapRef.current) {
-      const map = L.map(mapContainerRef.current, {
-        center: [centerLat, centerLng],
-        zoom: 14,
-        zoomControl: true,
-      });
-
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-      }).addTo(map);
-
-      const group = L.layerGroup().addTo(map);
-      leafletMapRef.current = map;
-      layerGroupRef.current = group;
-
-      if (onCenterChange) {
-        map.on('click', (e: L.LeafletMouseEvent) => {
-          onCenterChange(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
-        });
-      }
+    if (apiKey && apiKey.length > 8) {
+      setLoadingKey(false);
+      return;
     }
-
-    return () => {
-      if (leafletMapRef.current) {
-        leafletMapRef.current.remove();
-        leafletMapRef.current = null;
-        layerGroupRef.current = null;
+    let mounted = true;
+    resolveGoogleMapsClientKey().then((resolved) => {
+      if (mounted) {
+        if (resolved) setApiKey(resolved);
+        setLoadingKey(false);
       }
-    };
-  }, [mapEngine]);
-
-  // Update center, radius circle, and business markers on Leaflet
-  useEffect(() => {
-    if (mapEngine !== 'osm') return;
-    const map = leafletMapRef.current;
-    const group = layerGroupRef.current;
-    if (!map || !group) return;
-
-    group.clearLayers();
-    map.setView([centerLat, centerLng], radiusKm <= 1 ? 15 : radiusKm <= 1.5 ? 14 : 14);
-
-    // Radius circle (straight-line distance)
-    L.circle([centerLat, centerLng], {
-      radius: radiusKm * 1000,
-      color: '#E50914',
-      weight: 2,
-      opacity: 0.85,
-      fillColor: '#E50914',
-      fillOpacity: 0.08,
-    }).addTo(group);
-
-    // Search center pin (draggable if callback provided)
-    const centerIcon = L.divIcon({
-      className: 'xmax-center-pin',
-      html: `<div style="width:16px;height:16px;border-radius:9999px;background:#E50914;border:3px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,0,0,0.6);"></div>`,
-      iconSize: [16, 16],
-      iconAnchor: [8, 8],
     });
+    return () => {
+      mounted = false;
+    };
+  }, [apiKey]);
 
-    const centerMarker = L.marker([centerLat, centerLng], {
-      icon: centerIcon,
-      draggable: Boolean(onCenterChange),
-    }).addTo(group);
-    centerMarker.bindTooltip(`${locationName} (${radiusKm} km radius)`, {direction: 'top'});
-
-    if (onCenterChange) {
-      centerMarker.on('dragend', () => {
-        const pos = centerMarker.getLatLng();
-        onCenterChange(Number(pos.lat.toFixed(6)), Number(pos.lng.toFixed(6)));
-      });
-    }
-
-    // Plot businesses
-    const plotted = businesses.filter((b) => b.lat !== null && b.lng !== null).slice(0, 400);
-    for (const biz of plotted) {
-      const color = getStatusColor(biz.websiteStatus);
-      const marker = L.circleMarker([biz.lat as number, biz.lng as number], {
-        radius: 7,
-        fillColor: color,
-        color: '#FFFFFF',
-        weight: 1.5,
-        opacity: 1,
-        fillOpacity: 0.92,
-      }).addTo(group);
-
-      const popupEl = document.createElement('div');
-      popupEl.style.minWidth = '180px';
-
-      const titleEl = document.createElement('div');
-      titleEl.textContent = biz.name;
-      titleEl.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:2px;';
-      popupEl.appendChild(titleEl);
-
-      const subEl = document.createElement('div');
-      subEl.textContent = `${biz.categoryNames[0] || ''} · ${formatDistance(biz.distanceKm)}`;
-      subEl.style.cssText = 'font-size:11px;opacity:0.8;margin-bottom:4px;';
-      popupEl.appendChild(subEl);
-
-      const statusEl = document.createElement('div');
-      statusEl.textContent = `${biz.websiteStatus} · Score ${biz.leadScore}`;
-      statusEl.style.cssText = 'font-size:11px;margin-bottom:6px;';
-      popupEl.appendChild(statusEl);
-
-      if (onSelectBusiness) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = 'View Lead Profile';
-        btn.style.cssText =
-          'width:100%;background:#E50914;color:#fff;border:none;border-radius:4px;padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;';
-        btn.onclick = () => onSelectBusiness(biz);
-        popupEl.appendChild(btn);
-      }
-      marker.bindPopup(popupEl);
-    }
-  }, [mapEngine, centerLat, centerLng, locationName, radiusKm, businesses, onCenterChange, onSelectBusiness]);
-
-  const handleMapSwitch = useCallback((mode: 'osm' | 'google') => {
-    setMapEngine(mode);
-  }, []);
+  const hasGoogleKey = Boolean(apiKey && apiKey.trim().length > 8);
+  const centerPos = {lat: centerLat, lng: centerLng};
+  const plottedBusinesses = businesses.filter((b) => b.lat !== null && b.lng !== null).slice(0, 200);
+  const defaultZoom = radiusKm <= 1 ? 15 : radiusKm <= 2 ? 14 : 13;
 
   return (
     <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171717] overflow-hidden">
@@ -241,61 +136,78 @@ export const BusinessMap: React.FC<BusinessMapProps> = ({
           <span className="font-mono tabular-nums">{radiusKm} km straight-line radius</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-md border border-neutral-200 dark:border-neutral-700 p-0.5 bg-neutral-100 dark:bg-[#0A0A0A]">
-            <button
-              type="button"
-              onClick={() => handleMapSwitch('osm')}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                mapEngine === 'osm'
-                  ? 'bg-[#E50914] text-white'
-                  : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-              }`}
-            >
-              OpenStreetMap (Free)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleMapSwitch('google')}
-              disabled={!hasGoogleKey}
-              title={
-                hasGoogleKey
-                  ? 'Switch to Google Maps view'
-                  : 'Optional: set VITE_GOOGLE_MAPS_API_KEY to enable Google Maps view'
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                mapEngine === 'google'
-                  ? 'bg-[#E50914] text-white'
-                  : 'text-neutral-600 dark:text-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed'
-              }`}
-            >
-              Google Maps
-            </button>
-          </div>
-        </div>
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+          <MapPin className="h-3.5 w-3.5 text-[#E50914]" />
+          Google Maps
+        </span>
       </div>
 
-      {mapEngine === 'osm' ? (
-        <div ref={mapContainerRef} className={`w-full ${heightClass} z-0`} />
-      ) : hasGoogleKey ? (
-        <div className={`w-full ${heightClass}`}>
-          <APIProvider apiKey={GOOGLE_MAPS_KEY!} libraries={['marker']}>
+      <div className={`w-full ${heightClass}`}>
+        {hasGoogleKey ? (
+          <APIProvider apiKey={apiKey} libraries={['maps', 'marker', 'places']} language="en" region="IN">
             <GoogleMap
               mapId="DEMO_MAP_ID"
-              defaultCenter={{lat: centerLat, lng: centerLng}}
-              center={{lat: centerLat, lng: centerLng}}
-              defaultZoom={14}
+              defaultCenter={centerPos}
+              center={centerPos}
+              defaultZoom={defaultZoom}
               gestureHandling="greedy"
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+              onClick={(e) => {
+                if (onCenterChange && e.detail.latLng) {
+                  onCenterChange(
+                    Number(e.detail.latLng.lat.toFixed(6)),
+                    Number(e.detail.latLng.lng.toFixed(6))
+                  );
+                }
+              }}
               style={{width: '100%', height: '100%'}}
             >
-              {businesses.slice(0, 150).map((b) => (
+              <Circle
+                center={centerPos}
+                radius={radiusKm * 1000}
+                strokeColor="#E50914"
+                strokeOpacity={0.85}
+                strokeWeight={2}
+                fillColor="#E50914"
+                fillOpacity={0.08}
+                clickable={false}
+              />
+
+              <AdvancedMarker
+                position={centerPos}
+                title={`${locationName} (${radiusKm} km radius)`}
+                draggable={Boolean(onCenterChange)}
+                onDragEnd={(e) => {
+                  if (onCenterChange && e.latLng) {
+                    onCenterChange(
+                      Number(e.latLng.lat().toFixed(6)),
+                      Number(e.latLng.lng().toFixed(6))
+                    );
+                  }
+                }}
+              >
+                <Pin background="#E50914" borderColor="#FFFFFF" glyphColor="#FFFFFF" />
+              </AdvancedMarker>
+
+              {plottedBusinesses.map((b) => (
                 <GoogleMarkerItem key={b.id} business={b} onSelect={onSelectBusiness} />
               ))}
             </GoogleMap>
           </APIProvider>
-        </div>
-      ) : null}
+        ) : (
+          <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-neutral-100 dark:bg-[#0A0A0A] text-xs text-neutral-500 dark:text-neutral-400">
+            <MapPin className="h-6 w-6 text-[#E50914] mb-2" />
+            <p className="font-semibold text-[#0A0A0A] dark:text-white">
+              {loadingKey ? 'Initializing Google Maps...' : 'Google Maps API Key Required'}
+            </p>
+            {!loadingKey && (
+              <p className="mt-1 max-w-sm">
+                Configure VITE_GOOGLE_MAPS_API_KEY in your environment to render interactive Google Maps pins and radius previews.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-t border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500 dark:text-neutral-400">
         <div className="flex flex-wrap items-center gap-4">

@@ -1,9 +1,18 @@
-import {BusinessRecord, CategoryDefinition, LeadPriority, LocationRecord, PhoneNumberRecord, SourceRecord} from '../types/leads';
+import {
+  BusinessRecord,
+  CategoryDefinition,
+  LeadPriority,
+  LocationRecord,
+  PhoneNumberRecord,
+  SourceRecord,
+} from '../types/leads';
 import {normalizeBusinessName} from '../utils/dedupe';
-import {isWithinRadiusKm} from '../utils/geo';
+import {isValidLatLng, isWithinRadiusKm} from '../utils/geo';
 import {buildPhoneRecords} from '../utils/phone';
+import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
+import {classifyInitialWebsiteFromSource, normalizeWebsiteUrl} from '../utils/website';
 
-export interface ParsedOsmBusiness {
+export interface ParsedDiscoveredBusiness {
   business: BusinessRecord;
   phones: PhoneNumberRecord[];
   source: {
@@ -15,23 +24,62 @@ export interface ParsedOsmBusiness {
     retrievedAt: string;
   };
 }
-import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
-import {classifyInitialWebsiteFromOsm, normalizeWebsiteUrl} from '../utils/website';
 
-const GOOGLE_MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
-
+const ENV_GOOGLE_MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
+let cachedRuntimeMapsKey = ENV_GOOGLE_MAPS_KEY;
+let runtimeKeyPromise: Promise<string> | null = null;
 let googlePlacesLoadPromise: Promise<any> | null = null;
 
+export function getCachedGoogleMapsClientKey(): string {
+  return cachedRuntimeMapsKey;
+}
+
+export async function resolveGoogleMapsClientKey(): Promise<string> {
+  if (cachedRuntimeMapsKey && cachedRuntimeMapsKey.length > 8) {
+    return cachedRuntimeMapsKey;
+  }
+  if (typeof window === 'undefined') return '';
+  if (!runtimeKeyPromise) {
+    runtimeKeyPromise = fetch('/api/config/maps')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: {apiKey?: string} | null) => {
+        const key = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (key.length > 8) cachedRuntimeMapsKey = key;
+        return cachedRuntimeMapsKey;
+      })
+      .catch(() => '');
+  }
+  return runtimeKeyPromise;
+}
+
 export function hasGoogleMapsClientKey(): boolean {
-  return Boolean(GOOGLE_MAPS_KEY && GOOGLE_MAPS_KEY.trim().length > 8);
+  return Boolean(cachedRuntimeMapsKey && cachedRuntimeMapsKey.length > 8);
+}
+
+function checkQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('OVER_QUERY_LIMIT') ||
+    msg.includes('QuotaExceededError') ||
+    msg.includes('OverQuotaMapError') ||
+    msg.includes('429')
+  ) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
  * Loads the Google Maps JS SDK and imports the modern Places API (New) `places` library.
  * Uses the official SDK loader pattern to comply with CORS & avoid deprecated `PlacesService`.
  */
-async function loadGooglePlacesLibrary(): Promise<any | null> {
-  if (!hasGoogleMapsClientKey()) return null;
+export async function loadGooglePlacesLibrary(): Promise<any | null> {
+  const apiKey = await resolveGoogleMapsClientKey();
+  if (!apiKey) return null;
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
 
   if (googlePlacesLoadPromise) return googlePlacesLoadPromise;
@@ -57,8 +105,8 @@ async function loadGooglePlacesLibrary(): Promise<any | null> {
           script.async = true;
           script.defer = true;
           script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-            GOOGLE_MAPS_KEY!.trim()
-          )}&v=weekly&libraries=places&region=IN`;
+            apiKey
+          )}&v=weekly&libraries=places,marker,maps&language=en&region=IN`;
           script.onload = () => resolve();
           script.onerror = () => reject(new Error('Google Maps JS SDK failed to load'));
           document.head.appendChild(script);
@@ -67,13 +115,61 @@ async function loadGooglePlacesLibrary(): Promise<any | null> {
 
       const placesLib = await (window as any).google.maps.importLibrary('places');
       return placesLib?.Place ? placesLib : null;
-    } catch {
+    } catch (err) {
+      checkQuotaError(err);
       googlePlacesLoadPromise = null;
       return null;
     }
   })();
 
   return googlePlacesLoadPromise;
+}
+
+/**
+ * Fallback client-side location resolution via Places API (New) `Place.searchByText`
+ * when server-side Geocoding REST is unavailable or key is HTTP-referrer restricted.
+ */
+export async function geocodeLocationViaPlacesSdk(query: string): Promise<LocationRecord[]> {
+  const placesLib = await loadGooglePlacesLibrary();
+  if (!placesLib?.Place?.searchByText) return [];
+
+  try {
+    const response = await placesLib.Place.searchByText({
+      textQuery: `${query.trim()}, India`,
+      fields: ['id', 'displayName', 'formattedAddress', 'location'],
+      region: 'in',
+      language: 'en',
+      maxResultCount: 5,
+    });
+    const places: any[] = response?.places ?? [];
+    const now = new Date().toISOString();
+
+    return places
+      .map((place) => {
+        const loc = place.location;
+        const lat = typeof loc?.lat === 'function' ? loc.lat() : typeof loc?.lat === 'number' ? loc.lat : NaN;
+        const lng = typeof loc?.lng === 'function' ? loc.lng() : typeof loc?.lng === 'number' ? loc.lng : NaN;
+        const formatted = String(place.formattedAddress || place.displayName || query);
+        const parts = formatted.split(',').map((p) => p.trim()).filter(Boolean);
+        return {
+          id: `loc-gmaps-${String(place.id || Date.now())}`,
+          name: String(place.displayName || parts[0] || query).trim(),
+          areaGroup: parts.slice(1, 3).join(', ') || 'India',
+          city: parts.length >= 2 ? parts[parts.length - 3] || parts[1] || query : query,
+          state: parts.length >= 2 ? parts[parts.length - 2] || 'India' : 'India',
+          country: 'India',
+          lat: isValidLatLng(lat, lng) ? lat : null,
+          lng: isValidLatLng(lat, lng) ? lng : null,
+          coordinateVerified: isValidLatLng(lat, lng),
+          source: 'google_geocoding' as const,
+          cachedAt: now,
+        };
+      })
+      .filter((loc) => loc.coordinateVerified);
+  } catch (err) {
+    checkQuotaError(err);
+    return [];
+  }
 }
 
 /**
@@ -87,12 +183,20 @@ export async function searchGoogleMapsPlaces(params: {
   allCategories: CategoryDefinition[];
   retrievedAt: string;
 }): Promise<{
-  businesses: ParsedOsmBusiness[];
+  businesses: ParsedDiscoveredBusiness[];
   available: boolean;
+  requestsMade: number;
+  failedRequests: number;
   error?: string;
 }> {
   if (params.location.lat === null || params.location.lng === null) {
-    return {businesses: [], available: false, error: 'Location coordinates are missing.'};
+    return {
+      businesses: [],
+      available: false,
+      requestsMade: 0,
+      failedRequests: 0,
+      error: 'Location coordinates are missing.',
+    };
   }
 
   const placesLib = await loadGooglePlacesLibrary();
@@ -100,17 +204,22 @@ export async function searchGoogleMapsPlaces(params: {
     return {
       businesses: [],
       available: false,
+      requestsMade: 0,
+      failedRequests: 0,
       error: 'Google Maps Places library unavailable on current key.',
     };
   }
 
-  const results: ParsedOsmBusiness[] = [];
+  const results: ParsedDiscoveredBusiness[] = [];
   const seenPlaceIds = new Set<string>();
   let anySucceeded = false;
+  let requestsMade = 0;
+  let failedRequests = 0;
   let lastError: string | undefined;
 
   // Query each category via modern Places API (New) Text Search
   for (const cat of params.categories.slice(0, 6)) {
+    requestsMade += 1;
     try {
       const textQuery = `${cat.name} in ${params.location.name}, ${params.location.city || 'Bengaluru'}, India`;
       const response = await placesLib.Place.searchByText({
@@ -130,6 +239,7 @@ export async function searchGoogleMapsPlaces(params: {
           radius: Math.round(params.radiusKm * 1000),
         },
         region: 'in',
+        language: 'en',
         maxResultCount: 20,
       });
 
@@ -184,7 +294,7 @@ export async function searchGoogleMapsPlaces(params: {
           }
         }
 
-        const websiteInfo = classifyInitialWebsiteFromOsm({
+        const websiteInfo = classifyInitialWebsiteFromSource({
           rawWebsite,
           socialLinks,
           directoryLinks,
@@ -200,7 +310,7 @@ export async function searchGoogleMapsPlaces(params: {
           doNotContact: false,
         });
 
-        const biz = {
+        const biz: BusinessRecord = {
           id: businessId,
           name,
           normalizedName: normalizeBusinessName(name),
@@ -213,6 +323,7 @@ export async function searchGoogleMapsPlaces(params: {
           lng: pLng,
           coordinateVerified: pLat !== null && pLng !== null,
           distanceKm: radiusCheck.distanceKm,
+          googlePlaceId: placeId,
           rawWebsiteField: rawWebsite || undefined,
           socialLinks,
           directoryLinks,
@@ -255,6 +366,8 @@ export async function searchGoogleMapsPlaces(params: {
         });
       }
     } catch (err) {
+      failedRequests += 1;
+      checkQuotaError(err);
       lastError = err instanceof Error ? err.message : 'Google Maps Places search error';
     }
   }
@@ -262,6 +375,8 @@ export async function searchGoogleMapsPlaces(params: {
   return {
     businesses: results,
     available: anySucceeded,
+    requestsMade,
+    failedRequests,
     error: anySucceeded ? undefined : lastError,
   };
 }

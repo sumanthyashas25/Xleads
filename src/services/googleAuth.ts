@@ -11,13 +11,43 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/forms.body');
-provider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
+// Standard Firebase Google Auth provider for app sign-in
+const baseGoogleProvider = new GoogleAuthProvider();
+baseGoogleProvider.setCustomParameters({prompt: 'select_account'});
+
+// Google Workspace Forms provider (requested on-demand from CRM Google Forms integration)
+const workspaceProvider = new GoogleAuthProvider();
+workspaceProvider.addScope('https://www.googleapis.com/auth/forms.body');
+workspaceProvider.addScope('https://www.googleapis.com/auth/forms.responses.readonly');
+workspaceProvider.setCustomParameters({prompt: 'consent select_account'});
 
 let isSigningIn = false;
-// Store access token strictly in memory (never localStorage/sessionStorage)
+// Store Workspace access token strictly in memory (never localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
+
+export function initFirebaseAuth(
+  onAuthSuccess?: (user: User) => void,
+  onAuthSignedOut?: () => void
+) {
+  return onAuthStateChanged(auth, (user) => {
+    if (user) {
+      onAuthSuccess?.(user);
+    } else {
+      cachedAccessToken = null;
+      onAuthSignedOut?.();
+    }
+  });
+}
+
+export async function firebaseGoogleSignIn(): Promise<{user: User} | null> {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, baseGoogleProvider);
+    return {user: result.user};
+  } finally {
+    isSigningIn = false;
+  }
+}
 
 export function initGoogleWorkspaceAuth(
   onAuthSuccess?: (user: User, token: string) => void,
@@ -39,7 +69,7 @@ export async function googleWorkspaceSignIn(): Promise<{
 } | null> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, workspaceProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('No Google access token returned.');
