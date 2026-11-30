@@ -1,7 +1,7 @@
 import {GoogleGenAI, ThinkingLevel, Type} from '@google/genai';
 import dns from 'dns';
 import dotenv from 'dotenv';
-import express, {NextFunction, Request, Response} from 'express';
+import express, {type NextFunction, type Request, type Response} from 'express';
 import fs from 'fs';
 import http from 'http';
 import net from 'net';

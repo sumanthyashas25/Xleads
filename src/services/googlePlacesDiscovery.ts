@@ -1,4 +1,4 @@
-import {BusinessRecord, CategoryDefinition, LeadPriority, LocationRecord, PhoneNumberRecord} from '../types/leads';
+import {BusinessRecord, CategoryDefinition, LeadPriority, LocationRecord, PhoneNumberRecord, SourceRecord} from '../types/leads';
 import {normalizeBusinessName} from '../utils/dedupe';
 import {isWithinRadiusKm} from '../utils/geo';
 import {buildPhoneRecords} from '../utils/phone';
@@ -9,7 +9,7 @@ export interface ParsedOsmBusiness {
   source: {
     id: string;
     businessId: string;
-    provider: string;
+    provider: SourceRecord['provider'];
     externalId: string;
     sourceUrl: string;
     retrievedAt: string;
