@@ -1,0 +1,6 @@
+name = "xmax-leads-worker"
+main = "cloudflare/worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://xmax-leads.pages.dev"

@@ -1,0 +1,6 @@
+{
+  "name": "X.MAX LEADS",
+  "description": "Zero-budget local business lead generation, official website verification, and agency CRM platform for x.max Digital Marketing & Creative Agency.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
