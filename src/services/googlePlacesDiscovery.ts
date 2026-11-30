@@ -1,8 +1,20 @@
-import {CategoryDefinition, LeadPriority, LocationRecord} from '../types/leads';
+import {BusinessRecord, CategoryDefinition, LeadPriority, LocationRecord, PhoneNumberRecord} from '../types/leads';
 import {normalizeBusinessName} from '../utils/dedupe';
 import {isWithinRadiusKm} from '../utils/geo';
-import {ParsedOsmBusiness} from '../utils/overpass';
 import {buildPhoneRecords} from '../utils/phone';
+
+export interface ParsedOsmBusiness {
+  business: BusinessRecord;
+  phones: PhoneNumberRecord[];
+  source: {
+    id: string;
+    businessId: string;
+    provider: string;
+    externalId: string;
+    sourceUrl: string;
+    retrievedAt: string;
+  };
+}
 import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
 import {classifyInitialWebsiteFromOsm, normalizeWebsiteUrl} from '../utils/website';
 

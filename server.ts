@@ -16,13 +16,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Approved public endpoints for discovery (zero-budget open data)
-const OVERPASS_ENDPOINTS = [
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
-];
-let lastWorkingOverpassIndex = 0;
+
 const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -125,7 +119,6 @@ async function startServer() {
     res.json({
       status: 'ok',
       providers: {
-        overpass: {available: true, endpoints: OVERPASS_ENDPOINTS.length, cost: '₹0'},
         nominatim: {available: true, cost: '₹0'},
         gemini: {available: hasGemini, models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']},
       },
@@ -194,119 +187,7 @@ async function startServer() {
     }
   });
 
-  // Execute Overpass QL query with sticky healthy mirror + parallel fallback racing
-  app.post('/api/discovery/overpass', rateLimit(25, 60_000), async (req, res) => {
-    const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
-    if (!query || query.length > 15_000 || !query.includes('[out:json]')) {
-      res.status(400).json({error: 'Invalid Overpass QL payload.'});
-      return;
-    }
 
-    const bodyEncoded = new URLSearchParams({data: query}).toString();
-
-    const queryMirror = async (
-      endpoint: string,
-      timeoutMs: number
-    ): Promise<{endpoint: string; data: unknown}> => {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          Accept: '*/*',
-          'User-Agent': 'XMAX-LEADS-App/1.0 (zero-budget-osm-discovery)',
-        },
-        body: bodyEncoded,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-
-      if (upstream.status === 429 || upstream.status === 504 || upstream.status === 502) {
-        const retryAfter = upstream.headers.get('Retry-After');
-        const err = new Error(
-          upstream.status === 429
-            ? 'OpenStreetMap Overpass rate limit reached. Please wait a moment and retry.'
-            : 'OpenStreetMap server is temporarily busy. Switching mirror or retrying shortly.'
-        ) as Error & {status?: number; retryAfter?: string | null};
-        err.status = upstream.status;
-        err.retryAfter = retryAfter;
-        throw err;
-      }
-
-      if (!upstream.ok) {
-        const err = new Error(
-          `OpenStreetMap Overpass returned HTTP ${upstream.status}`
-        ) as Error & {status?: number};
-        err.status = upstream.status;
-        throw err;
-      }
-
-      const payload = (await upstream.json()) as {elements?: unknown[]; remark?: string};
-      if (!payload || !Array.isArray(payload.elements)) {
-        throw new Error(payload?.remark || 'Unexpected response format from Overpass mirror');
-      }
-
-      return {endpoint, data: payload};
-    };
-
-    const orderedIndices = [
-      lastWorkingOverpassIndex,
-      ...OVERPASS_ENDPOINTS.map((_, idx) => idx).filter((idx) => idx !== lastWorkingOverpassIndex),
-    ];
-
-    // Step 1: Try the sticky primary mirror first (avoids hitting multiple mirrors when healthy)
-    const primaryIdx = orderedIndices[0];
-    let lastStatus = 502;
-    let lastError = 'OpenStreetMap Overpass mirrors are currently busy.';
-    let retryAfterHeader: string | null = null;
-
-    try {
-      const result = await queryMirror(OVERPASS_ENDPOINTS[primaryIdx], 22_000);
-      res.json(result);
-      return;
-    } catch (err: any) {
-      lastStatus = err?.status ?? 502;
-      retryAfterHeader = err?.retryAfter ?? null;
-      lastError =
-        err?.name === 'TimeoutError'
-          ? 'OpenStreetMap server took too long to respond.'
-          : err?.message || lastError;
-    }
-
-    // Step 2: Race remaining mirrors in parallel for fast recovery
-    const fallbackIndices = orderedIndices.slice(1);
-    if (fallbackIndices.length > 0) {
-      try {
-        const result = await Promise.any(
-          fallbackIndices.map(async (idx) => {
-            const out = await queryMirror(OVERPASS_ENDPOINTS[idx], 22_000);
-            lastWorkingOverpassIndex = idx;
-            return out;
-          })
-        );
-        res.json(result);
-        return;
-      } catch (aggErr: any) {
-        const errors = Array.isArray(aggErr?.errors) ? aggErr.errors : [];
-        for (const err of errors) {
-          if (err?.status) lastStatus = err.status;
-          if (err?.retryAfter) retryAfterHeader = err.retryAfter;
-          if (err?.message) {
-            lastError =
-              err.name === 'TimeoutError'
-                ? 'OpenStreetMap server took too long to respond.'
-                : err.message;
-          }
-        }
-      }
-    }
-
-    if (retryAfterHeader) {
-      res.setHeader('Retry-After', retryAfterHeader);
-    }
-    res.status(lastStatus).json({
-      error: lastError,
-      retryAfter: retryAfterHeader,
-    });
-  });
 
   // Safe website reachability probe with SSRF protection
   app.post('/api/verify/website', rateLimit(30, 60_000), async (req, res) => {

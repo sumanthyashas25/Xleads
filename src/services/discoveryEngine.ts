@@ -11,11 +11,10 @@ import {
 import {evaluateDuplicateCandidate, normalizeBusinessName} from '../utils/dedupe';
 import {isValidLatLng} from '../utils/geo';
 import {safeFetchJson} from '../utils/http';
-import {buildOverpassQlQuery, OverpassElement, ParsedOsmBusiness, parseOverpassElements} from '../utils/overpass';
+import {ParsedOsmBusiness, searchGoogleMapsPlaces} from './googlePlacesDiscovery';
 import {buildPhoneRecords} from '../utils/phone';
 import {computeLeadScore, determineQualificationStatus, recommendXmaxServices} from '../utils/scoring';
 import {classifyInitialWebsiteFromOsm, normalizeWebsiteUrl} from '../utils/website';
-import {searchGoogleMapsPlaces} from './googlePlacesDiscovery';
 
 const activeControllers = new Map<string, {cancelled: boolean; paused: boolean}>();
 
@@ -181,103 +180,7 @@ export function cancelSearchJob(jobId: string): void {
   if (ctrl) ctrl.cancelled = true;
 }
 
-const DIRECT_CORS_OVERPASS_MIRRORS = [
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-];
 
-async function tryDirectBrowserOverpass(query: string): Promise<OverpassElement[] | null> {
-  const body = new URLSearchParams({data: query}).toString();
-  for (const endpoint of DIRECT_CORS_OVERPASS_MIRRORS) {
-    try {
-      const res = await safeFetchJson<{elements?: OverpassElement[]}>(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          Accept: '*/*',
-        },
-        body,
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) continue;
-      if (res.data && Array.isArray(res.data.elements)) {
-        return res.data.elements;
-      }
-    } catch {
-      // Ignore CORS/network error and try next mirror
-    }
-  }
-  return null;
-}
-
-async function fetchBatchWithBackoff(
-  query: string,
-  ctrl: {cancelled: boolean; paused: boolean}
-): Promise<{elements: OverpassElement[]; fromCache: boolean}> {
-  let delayMs = 1500;
-  const maxAttempts = 2;
-  let lastErrorMsg = 'OpenStreetMap server is temporarily unavailable';
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (ctrl.cancelled || ctrl.paused) {
-      throw new Error('JOB_INTERRUPTED');
-    }
-
-    const settings = await db.settings.get('default');
-    if (settings) {
-      await db.settings.update('default', {
-        recordedOverpassRequests: (settings.recordedOverpassRequests ?? 0) + 1,
-      });
-    }
-
-    const res = await safeFetchJson<{
-      data?: {elements?: OverpassElement[]};
-      error?: string;
-    }>('/api/discovery/overpass', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({query}),
-    });
-
-    if (res.ok && res.data?.data) {
-      return {
-        elements: res.data.data.elements ?? [],
-        fromCache: false,
-      };
-    }
-
-    lastErrorMsg = res.data?.error || res.errorText || `Overpass API error (HTTP ${res.status})`;
-
-    if (settings) {
-      await db.settings.update('default', {
-        failedOverpassRequests: (settings.failedOverpassRequests ?? 0) + 1,
-        lastOverpassError: `HTTP ${res.status}`,
-        ...(res.status === 429 ? {lastRateLimitAt: new Date().toISOString()} : {}),
-      });
-    }
-
-    if (res.status === 429 || res.status === 504 || res.status >= 500) {
-      const retryAfterSec = Number(res.headers.get('Retry-After') || '0');
-      const waitMs = retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 8_000) : delayMs;
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, waitMs));
-        delayMs *= 2;
-        continue;
-      }
-    }
-  }
-
-  // Fallback: query CORS-enabled Overpass mirrors directly from the user's device IP
-  if (!ctrl.cancelled && !ctrl.paused) {
-    const directElements = await tryDirectBrowserOverpass(query);
-    if (directElements !== null) {
-      return {elements: directElements, fromCache: false};
-    }
-  }
-
-  throw new Error(lastErrorMsg);
-}
 
 async function fetchGoogleSearchGroundedLeads(params: {
   location: LocationRecord;
@@ -654,8 +557,7 @@ export async function runSearchJob(
   const googleNotices: string[] = [];
 
   try {
-    // Stage 1: Google Maps Places API (New) + Google Search Grounding (unless OSM-only)
-    if (job.sourceMode !== 'osm' && !ctrl.cancelled && !ctrl.paused) {
+    if (!ctrl.cancelled && !ctrl.paused) {
       const nowIso = new Date().toISOString();
       const [placesRes, searchRes] = await Promise.all([
         searchGoogleMapsPlaces({
@@ -693,150 +595,12 @@ export async function runSearchJob(
           nowIso,
           ctrl,
         });
-        job.updatedAt = new Date().toISOString();
-        await db.search_jobs.put({...job});
-        onProgress?.({...job});
       }
     }
 
-    // Stage 2: OpenStreetMap Overpass batches (unless Google-only)
-    if (job.sourceMode !== 'google') {
-      for (const batch of batches) {
-        if (ctrl.cancelled) {
-          job.status = 'cancelled';
-          job.updatedAt = new Date().toISOString();
-          await db.search_jobs.put({...job});
-          onProgress?.({...job});
-          return job;
-        }
-        if (ctrl.paused) {
-          job.status = 'paused';
-          job.updatedAt = new Date().toISOString();
-          await db.search_jobs.put({...job});
-          onProgress?.({...job});
-          return job;
-        }
-
-        if (batch.status === 'completed') continue;
-
-        if (
-          typeof job.targetQualifiedCount === 'number' &&
-          job.qualifiedLeads >= job.targetQualifiedCount
-        ) {
-          break;
-        }
-
-        batch.status = 'running';
-        batch.attempts += 1;
-        await db.search_batches.put({...batch});
-
-        const batchCats = allCategories.filter((c) => batch.categoryIds.includes(c.id));
-        const {query} = buildOverpassQlQuery({
-          lat: job.lat,
-          lng: job.lng,
-          radiusMeters: Math.round(job.radiusKm * 1000),
-          categories: batchCats,
-        });
-
-        const cacheKey = `${job.lat.toFixed(4)}:${job.lng.toFixed(4)}:${job.radiusKm}:${batch.categoryIds.slice().sort().join(',')}`;
-        const cached = await db.search_cache.get(cacheKey);
-        const nowIso = new Date().toISOString();
-        let elements: OverpassElement[] = [];
-
-        try {
-          if (cached && cached.expiresAt > nowIso) {
-            elements = JSON.parse(cached.elementsJson) as OverpassElement[];
-          } else {
-            const res = await fetchBatchWithBackoff(query, ctrl);
-            elements = res.elements;
-            await db.search_cache.put({
-              key: cacheKey,
-              locationKey: job.locationId,
-              radiusKm: job.radiusKm,
-              categorySignature: batch.categoryIds.join(','),
-              elementsJson: JSON.stringify(elements),
-              cachedAt: nowIso,
-              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-            });
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message === 'JOB_INTERRUPTED') {
-            batch.status = ctrl.paused ? 'paused' : 'pending';
-            await db.search_batches.put({...batch});
-            job.status = ctrl.paused ? 'paused' : 'cancelled';
-            job.updatedAt = new Date().toISOString();
-            await db.search_jobs.put({...job});
-            onProgress?.({...job});
-            return job;
-          }
-
-          batch.status = 'failed';
-          batch.error = err instanceof Error ? err.message : 'Batch failed';
-          await db.search_batches.put({...batch});
-          job.failedRequests += 1;
-          job.updatedAt = new Date().toISOString();
-          await db.search_jobs.put({...job});
-          onProgress?.({...job});
-          continue;
-        }
-
-        const {parsed} = parseOverpassElements({
-          elements,
-          location,
-          radiusKm: job.radiusKm,
-          selectedCategories: batchCats,
-          allCategories,
-          retrievedAt: nowIso,
-        });
-
-        const savedCount = await persistParsedLeads({
-          items: parsed,
-          job,
-          allCategories,
-          existingBusinesses,
-          existingPhonesByBiz,
-          dncPhones,
-          scoringWeights: settings?.scoringWeights,
-          nowIso,
-          ctrl,
-        });
-
-        batch.status = 'completed';
-        batch.discoveredCount = savedCount;
-        batch.completedAt = new Date().toISOString();
-        await db.search_batches.put({...batch});
-
-        job.completedCategories = Math.min(job.totalCategories, job.completedCategories + batchCats.length);
-        job.updatedAt = new Date().toISOString();
-        await db.search_jobs.put({...job});
-        onProgress?.({...job});
-
-        const pauseMs = settings?.overpassRequestDelayMs ?? 1200;
-        await new Promise((r) => setTimeout(r, pauseMs));
-      }
-    } else {
-      job.completedCategories = job.totalCategories;
-    }
-
-    const refreshedBatches = await db.search_batches.where('jobId').equals(jobId).toArray();
-    const failedCount = refreshedBatches.filter((b) => b.status === 'failed').length;
-    const completedBatchCount = refreshedBatches.filter((b) => b.status === 'completed').length;
-    job.failedRequests = failedCount;
-
-    const noSourceSucceeded =
-      !anyGoogleSucceeded && completedBatchCount === 0 && (failedCount > 0 || googleNotices.length > 0);
-
-    if (noSourceSucceeded) {
-      job.status = 'failed';
-      job.errorMessage =
-        refreshedBatches.find((b) => b.error)?.error ||
-        googleNotices[0] ||
-        'All discovery sources failed to respond.';
-    } else {
-      job.status = 'completed';
-      job.errorMessage = undefined;
-    }
-
+    job.completedCategories = job.totalCategories;
+    job.status = anyGoogleSucceeded ? 'completed' : 'failed';
+    job.errorMessage = anyGoogleSucceeded ? undefined : googleNotices[0] || 'Google discovery failed to return results.';
     job.completedAt = new Date().toISOString();
     job.updatedAt = job.completedAt;
     await db.search_jobs.put({...job});
@@ -844,7 +608,7 @@ export async function runSearchJob(
 
     await logActivity(
       'search',
-      `Completed search in ${job.locationName} (${job.radiusKm} km): ${job.businessesDiscovered} lead(s) saved, ${job.skippedWithoutMobile ?? 0} skipped without mobile, ${job.duplicatesRemoved} duplicates merged.`
+      `Completed Google search in ${job.locationName} (${job.radiusKm} km): ${job.businessesDiscovered} lead(s) saved.`
     );
 
     return job;
